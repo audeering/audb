@@ -1,3 +1,4 @@
+import glob
 from importlib.metadata import version as get_version
 import io
 import os
@@ -552,6 +553,13 @@ def parquet_db(tmpdir, repository) -> str:
     db["files"] = audformat.Table(index)
     db["files"]["quality"] = audformat.Column(scheme_id="quality")
     db["files"]["quality"].set([1, 1, 2, 2, 3])
+    db["segments"] = audformat.Table(
+        audformat.segmented_index(
+            ["file0.wav", "file0.wav", "file1.wav", "file2.wav"],
+            [0, 0.5, 0, 0],
+            [0.5, 1, 1, 1],
+        )
+    )
     db.save(db_root, storage_format="parquet")
     audb.publish(db_root, "1.0.0", repository, verbose=False)
     audb.publish(db_root, "2.0.0", repository, previous_version="1.0.0", verbose=False)
@@ -817,3 +825,148 @@ def test_stream_table_from_backend_initial_read_error(
     assert isinstance(ex.value.exception, OSError)
     assert len(failing_files) == 1
     assert failing_files[0].closed
+
+
+def _tmp_folders(root: str) -> list[str]:
+    r"""Temporary folders next to database cache folder."""
+    return sorted(glob.glob(os.path.join(os.path.dirname(root), "*~*")))
+
+
+@pytest.mark.parametrize("table", ["files", "segments"])
+def test_stream_cache_media(cache, parquet_db, table):
+    r"""Stream media files without storing them in cache."""
+    db = audb.stream(
+        parquet_db,
+        table,
+        version="1.0.0",
+        batch_size=2,
+        cache_media=False,
+        verbose=False,
+    )
+    seen = []
+    for df in db:
+        if table == "segments":
+            files = list(df.index.get_level_values("file").unique())
+        else:
+            files = list(df.index)
+        assert len(_tmp_folders(db.root)) == 1
+        tmp_root = _tmp_folders(db.root)[0]
+        for file in files:
+            assert file.startswith(tmp_root + os.path.sep)
+            assert os.path.exists(file)
+            # Not stored in cache
+            assert not os.path.exists(os.path.join(db.root, os.path.basename(file)))
+        # Media of previous batch are removed
+        for file in seen:
+            if file not in files:
+                assert not os.path.exists(file)
+        seen = files
+    # Temporary folder is removed at the end
+    assert _tmp_folders(db.root) == []
+
+
+def test_stream_cache_media_partly_cached(cache, parquet_db):
+    r"""Read media files from cache, if they are already stored there."""
+    cached_file = audb.load_media(
+        parquet_db, "file1.wav", version="1.0.0", verbose=False
+    )[0]
+    db = audb.stream(
+        parquet_db,
+        "files",
+        version="1.0.0",
+        batch_size=3,
+        cache_media=False,
+        verbose=False,
+    )
+    df = next(db)
+    tmp_root = _tmp_folders(db.root)[0]
+    assert list(df.index) == [
+        os.path.join(tmp_root, "file0.wav"),
+        cached_file,
+        os.path.join(tmp_root, "file2.wav"),
+    ]
+    for file in df.index:
+        assert os.path.exists(file)
+
+    # Next batch removes media of previous batch
+    cached_file = audb.load_media(
+        parquet_db, "file4.wav", version="1.0.0", verbose=False
+    )[0]
+    df = next(db)
+    assert not os.path.exists(tmp_root)
+    tmp_root = _tmp_folders(db.root)[0]
+    assert list(df.index) == [os.path.join(tmp_root, "file3.wav"), cached_file]
+
+
+def test_stream_cache_media_all_cached(cache, parquet_db):
+    r"""No temporary folder if all media of a batch are in cache."""
+    audb.load(parquet_db, version="1.0.0", verbose=False)
+    db = audb.stream(
+        parquet_db,
+        "files",
+        version="1.0.0",
+        batch_size=2,
+        cache_media=False,
+        verbose=False,
+    )
+    df = next(db)
+    assert _tmp_folders(db.root) == []
+    for file in df.index:
+        assert file.startswith(db.root)
+
+
+def test_stream_cache_media_flavor(cache, parquet_db):
+    r"""Convert media files stored in temporary folder."""
+    db = audb.stream(
+        parquet_db,
+        "files",
+        version="1.0.0",
+        batch_size=2,
+        format="flac",
+        sampling_rate=8000,
+        cache_media=False,
+        verbose=False,
+    )
+    df = next(db)
+    tmp_root = _tmp_folders(db.root)[0]
+    assert list(df.index) == [
+        os.path.join(tmp_root, "file0.flac"),
+        os.path.join(tmp_root, "file1.flac"),
+    ]
+    for file in df.index:
+        assert audiofile.sampling_rate(file) == 8000
+
+
+def test_stream_cache_media_relative_path(cache, parquet_db):
+    r"""Relative paths of media files stored in temporary folder."""
+    db = audb.stream(
+        parquet_db,
+        "files",
+        version="1.0.0",
+        batch_size=2,
+        full_path=False,
+        cache_media=False,
+        verbose=False,
+    )
+    df = next(db)
+    assert list(df.index) == ["file0.wav", "file1.wav"]
+    tmp_root = _tmp_folders(db.root)[0]
+    for file in df.index:
+        assert os.path.exists(os.path.join(tmp_root, file))
+
+
+def test_stream_cache_media_garbage_collected(cache, parquet_db):
+    r"""Remove temporary folder if iterator is garbage collected."""
+    db = audb.stream(
+        parquet_db,
+        "files",
+        version="1.0.0",
+        batch_size=2,
+        cache_media=False,
+        verbose=False,
+    )
+    next(db)
+    root = db.root
+    assert len(_tmp_folders(root)) == 1
+    del db
+    assert _tmp_folders(root) == []

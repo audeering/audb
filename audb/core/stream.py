@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Sequence
 import os
+import tempfile
 from typing import BinaryIO
 
 import pandas as pd
@@ -12,6 +13,7 @@ import pyarrow as pa
 import pyarrow.parquet as parquet
 
 import audbackend
+import audeer
 import audformat
 
 from audb.core import define
@@ -21,7 +23,9 @@ from audb.core.dependencies import Dependencies
 from audb.core.dependencies import error_message_missing_object
 from audb.core.flavor import Flavor
 from audb.core.load import _cached_versions
+from audb.core.load import _flavor_files
 from audb.core.load import _get_files_from_cache
+from audb.core.load import _get_media_from_backend
 from audb.core.load import _load_files
 from audb.core.load import _misc_tables_used_in_table
 from audb.core.load import _missing_files
@@ -135,11 +139,19 @@ class DatabaseIterator(audformat.Database, metaclass=abc.ABCMeta):
         mixdown: bool,
         sampling_rate: int,
         full_path: bool,
+        cache_media: bool,
         cache_root: str,
         num_workers: int | None,
         timeout: float,
         verbose: bool,
     ):
+        # Temporary folder holding media files of current batch,
+        # that are not stored in cache,
+        # see ``cache_media`` argument of :func:`audb.stream`
+        self._tmp_root = None
+        self._tmp_media = set()
+        self._backend_interface = None
+
         self._cleanup_database(db, table)
 
         # Transfer attributes of database object
@@ -160,6 +172,7 @@ class DatabaseIterator(audformat.Database, metaclass=abc.ABCMeta):
         self._mixdown = mixdown
         self._sampling_rate = sampling_rate
         self._full_path = full_path
+        self._cache_media = cache_media
         self._cache_root = cache_root
         self._num_workers = num_workers
         self._timeout = timeout
@@ -202,20 +215,57 @@ class DatabaseIterator(audformat.Database, metaclass=abc.ABCMeta):
             self._num_workers,
             self._verbose,
         )
+        if self._full_path and self._tmp_media:
+            self._update_path_of_tmp_media()
 
         return df
 
+    def __del__(self):
+        r"""Release resources held by the database iterator."""
+        self._close()
+
     def _close(self):
-        r"""Release resources held by the table stream.
+        r"""Release resources held by the database iterator.
 
         This method is called
         when the stream is exhausted,
         or reading from it has failed,
-        and can be implemented
+        or the object is garbage collected,
+        and can be extended
         by classes inheriting from :class:`audb.DatabaseIterator`.
 
         """
-        pass
+        self._remove_tmp_media()
+
+    def _remove_tmp_media(self):
+        r"""Remove temporary folder holding media files of last batch."""
+        tmp_root = getattr(self, "_tmp_root", None)
+        if tmp_root is not None:
+            audeer.rmdir(tmp_root)
+            self._tmp_root = None
+            self._tmp_media = set()
+
+    def _update_path_of_tmp_media(self):
+        r"""Point full paths of media files in temporary folder to it.
+
+        :func:`audb.core.load._update_path`
+        expands all file paths with the database root.
+        Media files of the current batch
+        that are not found in cache
+        are stored in a temporary folder instead.
+
+        """
+        root = os.path.normpath(self.root) + os.path.sep
+        tmp_root = os.path.normpath(self._tmp_root) + os.path.sep
+
+        def update(path: str) -> str:
+            file = path[len(root) :]
+            if file.replace(os.path.sep, "/") in self._tmp_media:
+                return tmp_root + file
+            return path
+
+        table = self[self._table]
+        table._df.index = audformat.utils.map_file_path(table._df.index, update)
 
     @abc.abstractmethod
     def _initialize_stream(self) -> Iterable:
@@ -320,21 +370,80 @@ class DatabaseIterator(audformat.Database, metaclass=abc.ABCMeta):
             media = list(df.index)
         else:
             media = []
-        if not self._only_metadata and len(media) > 0:
-            load_media(
-                self.name,
-                media,
-                version=self._version,
-                bit_depth=self._bit_depth,
-                channels=self._channels,
-                format=self._format,
-                mixdown=self._mixdown,
-                sampling_rate=self._sampling_rate,
-                cache_root=self._cache_root,
-                num_workers=self._num_workers,
-                timeout=self._timeout,
-                verbose=self._verbose,
-            )
+        if self._only_metadata or len(media) == 0:
+            return
+        if not self._cache_media:
+            self._load_media_to_tmp(media)
+            return
+        load_media(
+            self.name,
+            media,
+            version=self._version,
+            bit_depth=self._bit_depth,
+            channels=self._channels,
+            format=self._format,
+            mixdown=self._mixdown,
+            sampling_rate=self._sampling_rate,
+            cache_root=self._cache_root,
+            num_workers=self._num_workers,
+            timeout=self._timeout,
+            verbose=self._verbose,
+        )
+
+    def _load_media_to_tmp(self, media: list[str]):
+        r"""Load media files of batch, that are not in cache, to temporary folder.
+
+        Media files of the previous batch
+        stored in the temporary folder
+        are removed first.
+
+        Args:
+            media: media files of batch
+
+        """
+        self._remove_tmp_media()
+        flavor = Flavor(
+            bit_depth=self._bit_depth,
+            channels=self._channels,
+            format=self._format,
+            mixdown=self._mixdown,
+            sampling_rate=self._sampling_rate,
+        )
+        media = list(dict.fromkeys(media))  # unique, keep order
+        missing_media = _missing_files(
+            media, "media", self.root, flavor, self._deps, False
+        )
+        if not missing_media:
+            return
+        # Create temporary folder next to the cache folder of the database,
+        # e.g. ``<cache_root>/<name>/<version>/<flavor_id>~stream-<random>``,
+        # which is ignored by :func:`audb.cached`
+        self._tmp_root = tempfile.mkdtemp(
+            prefix=f"{os.path.basename(self.root)}~stream-",
+            dir=os.path.dirname(self.root),
+        )
+        # Store names of media files after flavor conversion,
+        # as they appear in the table
+        if flavor.format is not None:
+            flavor_files = _flavor_files(self._deps)
+            self._tmp_media = {
+                flavor.destination(file) if file in flavor_files else file
+                for file in missing_media
+            }
+        else:
+            self._tmp_media = set(missing_media)
+        if self._backend_interface is None:
+            self._backend_interface = lookup_backend(self.name, self._version)
+        _get_media_from_backend(
+            self.name,
+            missing_media,
+            self._tmp_root,
+            flavor,
+            self._deps,
+            self._backend_interface,
+            self._num_workers,
+            self._verbose,
+        )
 
     def _postprocess_batch(self, batch: object) -> pd.DataFrame:
         r"""Post-process batch data to desired dataframe.
@@ -458,11 +567,8 @@ class DatabaseIteratorParquet(DatabaseIterator):
             self._close()
             raise
 
-    def __del__(self):
-        r"""Close table file on backend."""
-        self._close()
-
     def _close(self):
+        super()._close()
         file = getattr(self, "_file", None)
         if file is not None:
             file.close()
@@ -592,6 +698,7 @@ def stream(
     mixdown: bool = False,
     sampling_rate: int = None,
     full_path: bool = True,
+    cache_media: bool = True,
     cache_root: str = None,
     num_workers: int | None = 1,
     timeout: float = define.TIMEOUT,
@@ -663,6 +770,20 @@ def stream(
         sampling_rate: sampling rate in Hz, one of
             ``8000``, ``16000``, ``22050``, ``24000``, ``44100``, ``48000``
         full_path: replace relative with absolute file paths
+        cache_media: if ``False``,
+            media files of a batch
+            that cannot be found in cache
+            are not stored in the cache,
+            but in a temporary folder next to it,
+            which is removed
+            when the next batch is requested
+            or the iteration ends.
+            Media files already stored in cache
+            are read from there.
+            Use ``full_path=True``
+            to get the location of the media files,
+            as relative paths might refer
+            to the cache or the temporary folder
         cache_root: cache folder where databases are stored.
             If not set :meth:`audb.default_cache_root` is used
         num_workers: number of parallel jobs or 1 for sequential
