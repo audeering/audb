@@ -5,11 +5,13 @@ from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Sequence
 import os
+from typing import BinaryIO
 
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as parquet
 
+import audbackend
 import audformat
 
 from audb.core import define
@@ -18,14 +20,18 @@ from audb.core.cache import database_cache_root
 from audb.core.dependencies import Dependencies
 from audb.core.dependencies import error_message_missing_object
 from audb.core.flavor import Flavor
+from audb.core.load import _cached_versions
+from audb.core.load import _get_files_from_cache
 from audb.core.load import _load_files
 from audb.core.load import _misc_tables_used_in_table
+from audb.core.load import _missing_files
 from audb.core.load import _update_path
 from audb.core.load import latest_version
 from audb.core.load import load_header_to
 from audb.core.load import load_media
 from audb.core.utils import is_empty
 from audb.core.utils import lock_cache
+from audb.core.utils import lookup_backend
 
 
 class DatabaseIterator(audformat.Database, metaclass=abc.ABCMeta):
@@ -196,6 +202,17 @@ class DatabaseIterator(audformat.Database, metaclass=abc.ABCMeta):
 
         return df
 
+    def _close(self):
+        r"""Release resources held by the table stream.
+
+        This method is called
+        when the stream is exhausted,
+        and can be implemented
+        by classes inheriting from :class:`audb.DatabaseIterator`.
+
+        """
+        pass
+
     @abc.abstractmethod
     def _initialize_stream(self) -> Iterable:
         r"""Create table iterator object.
@@ -281,6 +298,7 @@ class DatabaseIterator(audformat.Database, metaclass=abc.ABCMeta):
             df = self._read_dataframe()
 
         if len(df) == 0:
+            self._close()
             raise StopIteration
 
         return df
@@ -403,15 +421,138 @@ class DatabaseIteratorCsv(DatabaseIterator):
 
 
 class DatabaseIteratorParquet(DatabaseIterator):
+    def __init__(
+        self,
+        db: audformat.Database,
+        table: str,
+        *,
+        file: BinaryIO | None = None,
+        **kwargs,
+    ):
+        # Binary file object of the table file on the backend,
+        # or ``None`` if table is read from cache
+        self._file = file
+        super().__init__(db, table, **kwargs)
+
+    def __del__(self):
+        r"""Close table file on backend."""
+        self._close()
+
+    def _close(self):
+        file = getattr(self, "_file", None)
+        if file is not None:
+            file.close()
+
     def _initialize_stream(self) -> Iterator[pa.RecordBatch]:
         if self._samples == 0:
             # pyarrow >=21.0.0 does not support batch_size=0
             return []
-        file = os.path.join(self.root, f"db.{self._table}.parquet")
-        return parquet.ParquetFile(file).iter_batches(batch_size=self._samples)
+        if self._file is None:
+            file = os.path.join(self.root, f"db.{self._table}.parquet")
+            return parquet.ParquetFile(file).iter_batches(batch_size=self._samples)
+        # When reading from the backend,
+        # use a small buffer and no pre-buffering,
+        # to request only those parts of the file
+        # needed for the current batch
+        return parquet.ParquetFile(
+            self._file,
+            buffer_size=define.STREAM_BUFFER_SIZE,
+            pre_buffer=False,
+        ).iter_batches(batch_size=self._samples)
 
     def _postprocess_batch(self, batch: pa.RecordBatch) -> pd.DataFrame:
         return batch.to_pandas(deduplicate_objects=False)
+
+
+def _open_table_on_backend(
+    backend_interface: type[audbackend.interface.Base],
+    name: str,
+    table: str,
+    deps: Dependencies,
+) -> BinaryIO | None:
+    r"""Open PARQUET table file on backend for random access reading.
+
+    Args:
+        backend_interface: backend interface
+        name: name of database
+        table: table ID
+        deps: database dependencies
+
+    Returns:
+        binary file object,
+        or ``None`` if the backend
+        does not support random access to files
+
+    """
+    remote_file = backend_interface.join("/", name, "meta", f"{table}.parquet")
+    try:
+        return backend_interface.open_file(
+            remote_file,
+            deps.version(f"db.{table}.parquet"),
+        )
+    except audbackend.BackendError as ex:
+        # Backend does not support random access to files,
+        # e.g. Artifactory
+        if isinstance(ex.exception, NotImplementedError):
+            return None
+        raise
+
+
+def _table_missing_in_cache(
+    name: str,
+    table: str,
+    version: str,
+    db_root: str,
+    deps: Dependencies,
+    cache_root: str | None,
+    scan_for_missing_files: bool,
+    num_workers: int | None,
+) -> bool:
+    r"""Check if table is missing in cache.
+
+    If the table is not found in ``db_root``,
+    it is copied from other cached versions
+    of the database,
+    if available there.
+
+    Args:
+        name: name of database
+        table: table ID
+        version: version of database
+        db_root: database root
+        deps: database dependencies
+        cache_root: cache root
+        scan_for_missing_files: if ``False``
+            the table is not searched in ``db_root``
+        num_workers: number of workers
+
+    Returns:
+        ``True`` if table is neither found in ``db_root``,
+        nor in another cached version of the database
+
+    """
+    if scan_for_missing_files:
+        missing_tables = _missing_files([table], "table", db_root, None, deps, False)
+    else:
+        missing_tables = [table]
+    if missing_tables:
+        # Tables are identical for all flavors,
+        # and are searched in the default flavor
+        # of other cached versions,
+        # compare `_load_files()`
+        cached_versions = _cached_versions(name, version, Flavor(), cache_root)
+        if cached_versions:
+            missing_tables = _get_files_from_cache(
+                missing_tables,
+                "table",
+                db_root,
+                deps,
+                cached_versions,
+                Flavor(),
+                num_workers,
+                False,
+            )
+    return len(missing_tables) > 0
 
 
 def stream(
@@ -441,6 +582,20 @@ def stream(
     of a table into memory,
     and downloads only the related media files,
     if any media files are requested.
+
+    If the table is stored as a PARQUET file
+    and cannot be found in cache,
+    it is not downloaded,
+    but read in batches directly from the backend,
+    if the backend supports it
+    (e.g. MinIO/S3 and file-system backends).
+    In this case,
+    errors raised by the backend,
+    e.g. network errors,
+    might also occur while iterating
+    over the returned object.
+    Tables stored as CSV files
+    are always downloaded to the cache.
 
     By setting
     ``bit_depth``,
@@ -571,30 +726,63 @@ def stream(
         # Misc tables required by schemes of requested table
         misc_tables = _misc_tables_used_in_table(db[table])
 
-        # Load table files
-        _load_files(
-            misc_tables + [table],
-            "table",
-            backend_interface,
-            db_root,
-            db,
-            version,
-            None,
-            deps,
-            Flavor(),
-            cache_root,
-            False,  # pickle_tables
-            scan_for_missing_files,
-            num_workers,
-            verbose,
+        # Tables stored as PARQUET files
+        # are not downloaded,
+        # but read directly from the backend,
+        # if they cannot be found in cache.
+        # Misc tables are always loaded completely
+        stream_from_backend = (
+            f"db.{table}.parquet" in deps.tables
+            and table not in misc_tables
+            and _table_missing_in_cache(
+                name,
+                table,
+                version,
+                db_root,
+                deps,
+                cache_root,
+                scan_for_missing_files,
+                num_workers,
+            )
         )
+        tables = misc_tables if stream_from_backend else misc_tables + [table]
+
+        def load_tables(tables: list[str]):
+            _load_files(
+                tables,
+                "table",
+                backend_interface,
+                db_root,
+                db,
+                version,
+                None,
+                deps,
+                Flavor(),
+                cache_root,
+                False,  # pickle_tables
+                scan_for_missing_files,
+                num_workers,
+                verbose,
+            )
+
+        load_tables(tables)
 
         # Load misc tables completely
         for misc_table in misc_tables:
             table_file = os.path.join(db_root, f"db.{misc_table}")
             db[misc_table].load(table_file)
 
-    if os.path.exists(os.path.join(db_root, f"db.{table}.parquet")):
-        return DatabaseIteratorParquet(db, table, deps=deps, **kwargs)
+        file = None
+        if stream_from_backend:
+            if backend_interface is None:
+                backend_interface = lookup_backend(name, version)
+            file = _open_table_on_backend(backend_interface, name, table, deps)
+            if file is None:
+                # Backend does not support random access,
+                # download table instead
+                load_tables([table])
+
+    if file is not None or os.path.exists(os.path.join(db_root, f"db.{table}.parquet")):
+        return DatabaseIteratorParquet(db, table, deps=deps, file=file, **kwargs)
     else:
         return DatabaseIteratorCsv(db, table, deps=deps, **kwargs)
