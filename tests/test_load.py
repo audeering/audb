@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import audbackend
 import audeer
 import audformat.testing
 import audiofile
@@ -1212,3 +1213,121 @@ def test_load_mixed_media_format_other_version_cached(tmpdir, repository):
     assert list(db.files) == expected_files
     for file in db.files:
         assert os.path.exists(os.path.join(db.meta["audb"]["root"], file))
+
+
+@pytest.fixture
+def archive_db(tmpdir, repository) -> tuple[str, list[str]]:
+    r"""Publish a database storing several media files per archive.
+
+    Returns:
+        name of database and its media files
+
+    """
+    name = "archive-db"
+    db_root = audeer.mkdir(tmpdir, "build")
+    files = [f"audio/file{n}.wav" for n in range(4)]
+    for file in files:
+        path = audeer.path(db_root, file)
+        audeer.mkdir(os.path.dirname(path))
+        audiofile.write(path, np.ones((1, 8000)), 8000)
+    db = audformat.Database(name)
+    db["files"] = audformat.Table(audformat.filewise_index(files))
+    db.save(db_root)
+    audb.publish(
+        db_root,
+        "1.0.0",
+        repository,
+        # Store file0 and file1 in archive "a",
+        # and file2 and file3 in archive "b"
+        archives={file: "a" if n < 2 else "b" for n, file in enumerate(files)},
+        verbose=False,
+    )
+    return name, files
+
+
+def _cached_media(root: str, files: list[str]) -> list[str]:
+    r"""Media files found in cache."""
+    return [file for file in files if os.path.exists(os.path.join(root, file))]
+
+
+def test_load_media_from_archive(cache, archive_db, monkeypatch):
+    r"""Extract only requested media files from archive.
+
+    If not all media files of an archive are requested,
+    only the requested ones are read from the backend,
+    without downloading the archive.
+
+    """
+    name, files = archive_db
+
+    def get_archive(*args, **kwargs):
+        raise AssertionError("archive should not be downloaded")
+
+    monkeypatch.setattr(audbackend.interface.Versioned, "get_archive", get_archive)
+    paths = audb.load_media(name, files[0], version="1.0.0", verbose=False)
+    root = paths[0][: -len(files[0])]
+    assert _cached_media(root, files) == [files[0]]
+    signal, sampling_rate = audiofile.read(paths[0])
+    np.testing.assert_allclose(signal, np.ones(8000), atol=1e-4)
+
+    # Files from different archives
+    audb.load_media(name, [files[1], files[2]], version="1.0.0", verbose=False)
+    assert _cached_media(root, files) == files[:3]
+
+
+def test_load_media_from_archive_flavor(cache, archive_db):
+    r"""Convert media file extracted from archive to flavor."""
+    name, files = archive_db
+    paths = audb.load_media(
+        name,
+        files[0],
+        version="1.0.0",
+        format="flac",
+        sampling_rate=16000,
+        verbose=False,
+    )
+    assert paths[0].endswith("audio/file0.flac")
+    assert audiofile.sampling_rate(paths[0]) == 16000
+    root = paths[0][: -len("audio/file0.flac")]
+    flac_files = [audeer.replace_file_extension(file, "flac") for file in files]
+    assert _cached_media(root, flac_files) == [flac_files[0]]
+
+
+def test_load_media_whole_archive(cache, archive_db, monkeypatch):
+    r"""Download archive if all of its media files are requested."""
+    name, files = archive_db
+
+    def open_file(*args, **kwargs):
+        raise AssertionError("archive should be downloaded")
+
+    monkeypatch.setattr(audbackend.interface.Versioned, "open_file", open_file)
+    paths = audb.load_media(name, files[:2], version="1.0.0", verbose=False)
+    root = paths[0][: -len(files[0])]
+    assert _cached_media(root, files) == files[:2]
+
+
+def test_load_media_from_archive_not_supported(cache, archive_db, monkeypatch):
+    r"""Download archive if backend does not support random access."""
+    name, files = archive_db
+
+    def _open_file(self, path):
+        raise NotImplementedError()
+
+    monkeypatch.setattr(audbackend.backend.FileSystem, "_open_file", _open_file)
+    paths = audb.load_media(name, files[0], version="1.0.0", verbose=False)
+    root = paths[0][: -len(files[0])]
+    # All files of archive are extracted
+    assert _cached_media(root, files) == files[:2]
+
+
+def test_load_media_from_archive_error(cache, archive_db, monkeypatch):
+    r"""Raise backend errors when opening archive on backend."""
+    name, files = archive_db
+
+    def _open_file(self, path):
+        raise OSError("network error")
+
+    monkeypatch.setattr(audbackend.backend.FileSystem, "_open_file", _open_file)
+    with pytest.raises(audbackend.BackendError) as ex:
+        audb.load_media(name, files[0], version="1.0.0", verbose=False)
+    assert isinstance(ex.value.exception, OSError)

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import collections
 from collections.abc import Sequence
 import os
 import shutil
+import zipfile
 
 import filelock
 import pandas as pd
@@ -444,6 +446,47 @@ def _get_attachments_from_backend(
     audeer.rmdir(db_root_tmp)
 
 
+def _extract_from_archive(
+    backend_interface: type[audbackend.interface.Base],
+    archive: str,
+    version: str,
+    files: Sequence[str],
+    root: str,
+) -> list[str] | None:
+    r"""Extract selected files from archive on backend.
+
+    Opens the archive on the backend
+    for random access reading,
+    and extracts only the requested files,
+    without downloading the whole archive.
+
+    Args:
+        backend_interface: backend interface
+        archive: path of ZIP archive on backend
+        version: version of archive
+        files: files to extract from archive
+        root: folder to extract files to
+
+    Returns:
+        extracted files,
+        or ``None`` if the backend
+        does not support random access to files
+
+    """
+    try:
+        archive_file = backend_interface.open_file(archive, version)
+    except audbackend.BackendError as ex:
+        # Backend does not support random access to files,
+        # e.g. Artifactory
+        if isinstance(ex.exception, NotImplementedError):
+            return None
+        raise
+    with archive_file, zipfile.ZipFile(archive_file) as zf:
+        for file in files:
+            zf.extract(file, root)
+    return list(files)
+
+
 def _get_media_from_backend(
     name: str,
     media: Sequence[str],
@@ -454,46 +497,73 @@ def _get_media_from_backend(
     num_workers: int | None,
     verbose: bool,
 ):
-    r"""Load media from backend."""
-    # figure out archives
-    archives = set()
-    archive_names = set()
+    r"""Load media from backend.
+
+    If only some of the media files
+    stored in an archive are requested,
+    and the backend supports random access to files,
+    only the requested media files
+    are read from the archive on the backend.
+    Otherwise,
+    the whole archive is downloaded,
+    and all media files stored in it
+    are extracted to the cache.
+
+    """
+    # Requested media files per archive
+    requested_files = collections.defaultdict(list)
     for file in media:
-        archive_name = deps.archive(file)
-        archive_version = deps.version(file)
-        archives.add((archive_name, archive_version))
-        archive_names.add(archive_name)
-    # collect all files that will be extracted,
-    # if we have more files than archives
+        requested_files[(deps.archive(file), deps.version(file))].append(file)
+
+    # All media files stored in the requested archives
+    archive_names = {archive for archive, _ in requested_files}
+    archive_files = collections.defaultdict(list)
     if len(deps.files) > len(deps.archives):
-        files = list()
         for file in deps.media:
             archive = deps.archive(file)
             if archive in archive_names:
-                files.append(file)
-        media = files
+                archive_files[archive].append(file)
+    else:
+        # Every archive stores a single file
+        for (archive, _), files in requested_files.items():
+            archive_files[archive] = files
 
     # create folder tree to avoid race condition
     # in os.makedirs when files are unpacked
-    # using multi-processing
+    # using multi-processing.
+    # As we might extract all files of an archive,
+    # we create the folders for all of them
+    all_files = [file for files in archive_files.values() for file in files]
     db_root_tmp = database_tmp_root(db_root)
-    utils.mkdir_tree(media, db_root)
-    utils.mkdir_tree(media, db_root_tmp)
+    utils.mkdir_tree(all_files, db_root)
+    utils.mkdir_tree(all_files, db_root_tmp)
 
     # media files that can be changed to a requested flavor
     flavor_files = _flavor_files(deps)
 
     def job(archive: str, version: str):
-        archive = backend_interface.join("/", name, "media", archive + ".zip")
-        # extract and move all files that are stored in the archive,
-        # even if only a single file from the archive was requested
-        files = backend_interface.get_archive(
-            archive,
-            db_root_tmp,
-            version,
-            tmp_root=db_root_tmp,
-        )
-        for file in files:
+        files = requested_files[(archive, version)]
+        remote_archive = backend_interface.join("/", name, "media", archive + ".zip")
+        extracted_files = None
+        if len(files) < len(archive_files[archive]):
+            # Extract only requested files from archive
+            extracted_files = _extract_from_archive(
+                backend_interface,
+                remote_archive,
+                version,
+                files,
+                db_root_tmp,
+            )
+        if extracted_files is None:
+            # extract and move all files that are stored in the archive,
+            # even if only a single file from the archive was requested
+            extracted_files = backend_interface.get_archive(
+                remote_archive,
+                db_root_tmp,
+                version,
+                tmp_root=db_root_tmp,
+            )
+        for file in extracted_files:
             if os.name == "nt":  # pragma: no cover
                 file = file.replace(os.sep, "/")
             if flavor is not None and file in flavor_files:
@@ -518,16 +588,17 @@ def _get_media_from_backend(
                 os.path.join(db_root, file),
             )
 
-    audeer.run_tasks(
-        job,
-        params=[([archive, version], {}) for archive, version in archives],
-        num_workers=num_workers,
-        progress_bar=verbose,
-        task_description="Load media",
-        maximum_refresh_time=define.MAXIMUM_REFRESH_TIME,
-    )
-
-    audeer.rmdir(db_root_tmp)
+    try:
+        audeer.run_tasks(
+            job,
+            params=[([archive, version], {}) for archive, version in requested_files],
+            num_workers=num_workers,
+            progress_bar=verbose,
+            task_description="Load media",
+            maximum_refresh_time=define.MAXIMUM_REFRESH_TIME,
+        )
+    finally:
+        audeer.rmdir(db_root_tmp)
 
 
 def _get_tables_from_backend(
