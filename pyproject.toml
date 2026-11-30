@@ -108,6 +108,13 @@ markers = [
 ]
 
 
+# ----- coverage ----------------------------------------------------------
+#
+[tool.coverage.run]
+# The doctest fixtures are only used with pandas>=3.1
+omit = ['audb/core/conftest.py']
+
+
 # ----- ruff --------------------------------------------------------------
 #
 [tool.ruff]

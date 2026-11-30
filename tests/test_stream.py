@@ -60,7 +60,8 @@ class TestStreaming:
         This creates a database,
         consisting of 5 audio files,
         2 misc tables (1 used as scheme labels),
-        and 2 tables (1 fileswise, 1 segmented).
+        2 tables (1 fileswise, 1 segmented),
+        and 2 splits (1 per table).
 
         The database is published to a new repository
         for each ``storage_format``,
@@ -77,6 +78,9 @@ class TestStreaming:
         db_root = tmpdir_factory.mktemp("build")
 
         db = audformat.Database(self.name)
+
+        db.splits["train"] = audformat.Split("train")
+        db.splits["test"] = audformat.Split("test")
 
         # Misc table for scheme labels
         db.schemes["year-of-birth"] = audformat.Scheme("date")
@@ -101,7 +105,7 @@ class TestStreaming:
         db.schemes["quality"] = audformat.Scheme("int", labels=[1, 2, 3])
         index = audformat.filewise_index([f"file{n}.wav" for n in range(5)])
         create_audio_files(db_root, index)
-        db["files"] = audformat.Table(index)
+        db["files"] = audformat.Table(index, split_id="train")
         db["files"]["quality"] = audformat.Column(scheme_id="quality")
         db["files"]["quality"].set([1, 1, 2, 2, 3])
         db["files"]["speaker"] = audformat.Column(scheme_id="speaker")
@@ -113,7 +117,7 @@ class TestStreaming:
             starts=[0, 0.5, 0.1, 0.1],
             ends=[0.4, 0.9, 0.8, 0.9],
         )
-        db["segments"] = audformat.Table(index)
+        db["segments"] = audformat.Table(index, split_id="test")
         db["segments"]["noise"] = audformat.Column()
         db["segments"]["noise"].set(["low", "low", "low", "high"])
 
@@ -223,15 +227,22 @@ class TestStreaming:
             assert sorted(list(df.index)) == sorted(list(expected_df.index))
 
     @pytest.mark.parametrize(
-        "table, expected_tables, expected_schemes",
+        "table, expected_tables, expected_schemes, expected_splits",
         [
-            ("speaker", ["speaker"], ["year-of-birth"]),
+            ("speaker", ["speaker"], ["year-of-birth"], []),
             (
                 "acronym",
                 ["acronym", "speaker"],
                 ["year-of-birth", "full-name", "speaker"],
+                [],
             ),
-            ("files", ["files", "speaker"], ["year-of-birth", "quality", "speaker"]),
+            (
+                "files",
+                ["files", "speaker"],
+                ["year-of-birth", "quality", "speaker"],
+                ["train"],
+            ),
+            ("segments", ["segments"], [], ["test"]),
         ],
     )
     def test_db_cleanup(
@@ -239,11 +250,12 @@ class TestStreaming:
         table: str,
         expected_tables: list,
         expected_schemes: list,
+        expected_splits: list,
     ):
-        r"""Test removal of non-selected tables and schemes.
+        r"""Test removal of non-selected tables, schemes, and splits.
 
         The database object (``audb.DatabaseIterator``),
-        should not contain unneeded tables or schemes.
+        should not contain unneeded tables, schemes, or splits.
         If a misc table is used as scheme labels
         in a scheme of the requested table,
         it and its schemes,
@@ -253,6 +265,7 @@ class TestStreaming:
             table: table to stream
             expected_tables: expected tables in database
             expected_schemes: expected schemes in table
+            expected_splits: expected splits in database
 
         """
         db = audb.stream(
@@ -264,6 +277,7 @@ class TestStreaming:
         )
         assert sorted(list(db.tables) + list(db.misc_tables)) == sorted(expected_tables)
         assert list(db.schemes) == sorted(expected_schemes)
+        assert list(db.splits) == expected_splits
 
     @pytest.mark.parametrize("full_path", [False, True])
     def test_full_path(self, full_path: bool):

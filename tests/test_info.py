@@ -176,6 +176,11 @@ def test_duration(tables, media):
     assert duration == expected_duration
 
 
+def test_files(db):
+    expected_files = sorted(set(db.files))
+    assert sorted(audb.info.files(DB_NAME)) == expected_files
+
+
 def test_formats():
     deps = audb.dependencies(DB_NAME, version=DB_VERSION)
     assert audb.info.formats(DB_NAME) == {deps.format(file) for file in deps.media}
