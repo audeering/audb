@@ -67,7 +67,7 @@ dev = [
     'sphinx-audeering-theme >=1.4.1',
     'sphinx-autodoc-typehints',
     'sphinx-copybutton',
-    'sybil',
+    'sybil >=9.2.0',
 ]   
 
 
