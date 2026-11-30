@@ -1,55 +1,17 @@
 from doctest import ELLIPSIS
 from doctest import NORMALIZE_WHITESPACE
 import os
-import re
 
 import pandas as pd
 import pytest
 import sybil
-import sybil.evaluators.doctest
-import sybil.parsers.rest
+from sybil.parsers.rest import DocTestParser
+
+import audeer
 
 import audb
 from audb.core.config import global_config_file
 from audb.core.config import load_configuration_file
-
-
-class OutputChecker(sybil.evaluators.doctest.OutputChecker):
-    r"""Doctest output checker independent of the pandas version.
-
-    ``pandas>=3.1`` shows all timedelta values of a column
-    with the same number of decimal places,
-    e.g. ``0 days 00:00:01.898250000``,
-    whereas older versions drop trailing zeros,
-    e.g. ``0 days 00:00:01.898250``.
-    To support both,
-    trailing zeros of the seconds are removed
-    before comparing expected and actual output.
-
-    """
-
-    _timedelta_re = re.compile(r"(\d{2}:\d{2}:\d{2})(?:\.(?=\d)(\d*?)0*)?(?!\d)")
-
-    def _normalize(self, text: str) -> str:
-        return self._timedelta_re.sub(
-            lambda m: m.group(1) + (f".{m.group(2)}" if m.group(2) else ""),
-            text,
-        )
-
-    def check_output(self, want: str, got: str, optionflags: int) -> bool:
-        return super().check_output(
-            self._normalize(want),
-            self._normalize(got),
-            optionflags,
-        )
-
-
-class DocTestParser(sybil.parsers.rest.DocTestParser):
-    r"""Doctest parser using :class:`OutputChecker`."""
-
-    def __init__(self, optionflags: int = 0):
-        super().__init__(optionflags)
-        self.string_parser.evaluator.runner._checker = OutputChecker()
 
 
 def imports(namespace):
@@ -129,14 +91,23 @@ def public_repository():
     audb.config.REPOSITORIES.pop()
 
 
+# Doctests show dataframes as displayed by ``pandas>=3.1``,
+# which uses the same number of decimal places
+# for all timedelta values of a column.
+# Older versions of pandas drop trailing zeros,
+# and would fail the doctests
+DOCTESTS_SUPPORTED = audeer.LooseVersion(pd.__version__) >= audeer.LooseVersion("3.1")
+
+
 # Collect doctests
-pytest_collect_file = sybil.Sybil(
-    parsers=[DocTestParser(optionflags=ELLIPSIS + NORMALIZE_WHITESPACE)],
-    patterns=["*.py"],
-    fixtures=[
-        "cache",
-        "pandas_display",
-        "public_repository",
-    ],
-    setup=imports,
-).pytest()
+if DOCTESTS_SUPPORTED:
+    pytest_collect_file = sybil.Sybil(
+        parsers=[DocTestParser(optionflags=ELLIPSIS + NORMALIZE_WHITESPACE)],
+        patterns=["*.py"],
+        fixtures=[
+            "cache",
+            "pandas_display",
+            "public_repository",
+        ],
+        setup=imports,
+    ).pytest()
