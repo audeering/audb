@@ -337,6 +337,12 @@ class TestStreaming:
             map=map,
             verbose=False,
         )
+        if table == "files":
+            expected_df.index = pd.Index(
+                [os.path.join(db.root, path) for path in expected_df.index],
+                dtype=df.index.dtype,
+                name=expected_df.index.name,
+            )
         pd.testing.assert_frame_equal(df, expected_df)
 
     @pytest.mark.parametrize(
