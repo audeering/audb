@@ -241,10 +241,9 @@ def cached(
     index = []
     rows = []
 
-    if not os.path.exists(cache_root):
-        return pd.DataFrame([], columns=columns)
-
-    database_paths = audeer.list_dir_names(cache_root)
+    database_paths = []
+    if os.path.exists(cache_root):
+        database_paths = audeer.list_dir_names(cache_root)
     for database_path in database_paths:
         database = os.path.basename(database_path)
 
