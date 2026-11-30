@@ -4,13 +4,14 @@ import os
 
 import pytest
 import sybil
-from sybil.parsers.rest import DocTestParser
 from sybil.parsers.rest import PythonCodeBlockParser
 from sybil.parsers.rest import SkipParser
 
 import audb
+from audb.core.conftest import DocTestParser
 from audb.core.conftest import cache  # noqa: F401
 from audb.core.conftest import imports
+from audb.core.conftest import pandas_display  # noqa: F401
 from audb.core.conftest import public_repository  # noqa: F401
 
 
@@ -87,6 +88,7 @@ pytest_collect_file = sybil.sybil.SybilCollection(
             ],
             fixtures=[
                 "cache",
+                "pandas_display",
                 "run_in_tmpdir",
                 "public_repository",
             ],
@@ -95,13 +97,13 @@ pytest_collect_file = sybil.sybil.SybilCollection(
         sybil.Sybil(
             parsers=parsers,
             filenames=["publish.rst"],
-            fixtures=["cache", "run_in_tmpdir"],
+            fixtures=["cache", "pandas_display", "run_in_tmpdir"],
             setup=imports,
         ),
         sybil.Sybil(
             parsers=parsers,
             filenames=["configuration.rst", "caching.rst"],
-            fixtures=["default_configuration"],
+            fixtures=["default_configuration", "pandas_display"],
             setup=imports,
         ),
     )

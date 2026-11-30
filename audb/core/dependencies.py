@@ -35,7 +35,7 @@ class Dependencies:
 
     Examples:
         >>> deps = audb.Dependencies()
-        >>> deps()
+        >>> print(deps().to_string())
         Empty DataFrame
         Columns: [archive, bit_depth, channels, checksum, duration, format, removed, sampling_rate, type, version]
         Index: []
@@ -672,7 +672,7 @@ class Dependencies:
                 pa.float64(): pd.ArrowDtype(pa.float64()),
             }.get,  # we have to provide a callable, not a dict
         )
-        df.set_index("file", inplace=True)
+        df = df.set_index("file")
         df.index.name = None
         df.index = df.index.astype(define.DEPENDENCY_INDEX_DTYPE)
         return df

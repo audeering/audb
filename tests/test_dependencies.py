@@ -387,10 +387,10 @@ def test_str(deps):
     # as the representation might vary,
     # see https://github.com/audeering/audb/issues/422
     expected_str = re.compile(
-        "                     archive  bit_depth  channels .+? type version\n"
-        "db.files.csv        archive1          0         0 .+? 0   1.0.0\n"
-        "db.speaker.parquet                    0         0 .+? 0   1.0.0\n"
-        "file.wav            archive2         16         2 .+? 1   1.0.0.*?"
+        "                     archive  bit_depth .+? type version\n"
+        "db.files.csv        archive1          0 .+? 0   1.0.0\n"
+        "db.speaker.parquet                    0 .+? 0   1.0.0\n"
+        "file.wav            archive2         16 .+? 1   1.0.0.*?"
     )
     print(str(deps))
     assert expected_str.match(str(deps))

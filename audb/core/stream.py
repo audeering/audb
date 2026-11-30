@@ -274,7 +274,7 @@ class DatabaseIterator(audformat.Database, metaclass=abc.ABCMeta):
                 self._buffer = self._buffer.sample(frac=1)
 
             df2 = self._buffer.iloc[:buffer_read_length, :]
-            self._buffer.drop(index=df2.index, inplace=True)
+            self._buffer = self._buffer.drop(index=df2.index)
             df = pd.concat([df1, df2])
 
         else:
