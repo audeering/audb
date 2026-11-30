@@ -235,12 +235,15 @@ def cached(
         "mixdown",
         "sampling_rate",
     ]
-    df = pd.DataFrame([], columns=columns)
+    # Collect all entries first
+    # and create the dataframe with object dtype,
+    # to preserve None and integer values in the same column
+    index = []
+    rows = []
 
-    if not os.path.exists(cache_root):
-        return df
-
-    database_paths = audeer.list_dir_names(cache_root)
+    database_paths = []
+    if os.path.exists(cache_root):
+        database_paths = audeer.list_dir_names(cache_root)
     for database_path in database_paths:
         database = os.path.basename(database_path)
 
@@ -288,20 +291,23 @@ def cached(
                     complete = utils.database_is_complete(
                         flavor_id_path
                     ) or utils.database_is_complete_in_header(db)
-                    df.loc[flavor_id_path] = [
-                        database,
-                        flavor_id,
-                        version,
-                        complete,
-                        flavor["bit_depth"],
-                        flavor["channels"],
-                        flavor["format"],
-                        flavor["mixdown"],
-                        flavor["sampling_rate"],
-                    ]
+                    index.append(flavor_id_path)
+                    rows.append(
+                        [
+                            database,
+                            flavor_id,
+                            version,
+                            complete,
+                            flavor["bit_depth"],
+                            flavor["channels"],
+                            flavor["format"],
+                            flavor["mixdown"],
+                            flavor["sampling_rate"],
+                        ]
+                    )
 
-    # Replace NaN with None
-    return df.where(pd.notnull(df), None)
+    df = pd.DataFrame(rows, index=index, columns=columns, dtype="object")
+    return df.astype({"complete": "bool", "mixdown": "bool"})
 
 
 def dependencies(

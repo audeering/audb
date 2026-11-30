@@ -1867,8 +1867,8 @@ def load_table(
         >>> df[:3]
                                          duration speaker transcription
         file
-        wav/03a01Fa.wav    0 days 00:00:01.898250       3           a01
-        wav/03a01Nc.wav    0 days 00:00:01.611250       3           a01
+        wav/03a01Fa.wav 0 days 00:00:01.898250000       3           a01
+        wav/03a01Nc.wav 0 days 00:00:01.611250000       3           a01
         wav/03a01Wa.wav 0 days 00:00:01.877812500       3           a01
         >>> df = audb.load_table(
         ...     "emodb",
@@ -1880,8 +1880,8 @@ def load_table(
         >>> df[:3]
                                          duration transcription  age
         file
-        wav/03a01Fa.wav    0 days 00:00:01.898250           a01   31
-        wav/03a01Nc.wav    0 days 00:00:01.611250           a01   31
+        wav/03a01Fa.wav 0 days 00:00:01.898250000           a01   31
+        wav/03a01Nc.wav 0 days 00:00:01.611250000           a01   31
         wav/03a01Wa.wav 0 days 00:00:01.877812500           a01   31
 
     """

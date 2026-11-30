@@ -83,16 +83,16 @@ Or you can directly request single columns as :class:`pandas.Series`.
 
 >>> db["files"]["duration"].get()
 file
-wav/03a01Fa.wav      0 days 00:00:01.898250
-wav/03a01Nc.wav      0 days 00:00:01.611250
+wav/03a01Fa.wav   0 days 00:00:01.898250000
+wav/03a01Nc.wav   0 days 00:00:01.611250000
 wav/03a01Wa.wav   0 days 00:00:01.877812500
-wav/03a02Fc.wav      0 days 00:00:02.006250
+wav/03a02Fc.wav   0 days 00:00:02.006250000
 wav/03a02Nc.wav   0 days 00:00:01.439812500
-                            ...
+                             ...
 wav/16b10Lb.wav   0 days 00:00:03.442687500
-wav/16b10Tb.wav      0 days 00:00:03.500625
+wav/16b10Tb.wav   0 days 00:00:03.500625000
 wav/16b10Td.wav   0 days 00:00:03.934187500
-wav/16b10Wa.wav      0 days 00:00:02.414125
+wav/16b10Wa.wav   0 days 00:00:02.414125000
 wav/16b10Wb.wav   0 days 00:00:02.522499999
 Name: duration, Length: 535, dtype: timedelta64[ns]
 

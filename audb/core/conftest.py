@@ -2,9 +2,12 @@ from doctest import ELLIPSIS
 from doctest import NORMALIZE_WHITESPACE
 import os
 
+import pandas as pd
 import pytest
 import sybil
 from sybil.parsers.rest import DocTestParser
+
+import audeer
 
 import audb
 from audb.core.config import global_config_file
@@ -14,6 +17,19 @@ from audb.core.config import load_configuration_file
 def imports(namespace):
     """Provide Python modules to namespace."""
     namespace["audb"] = audb
+
+
+@pytest.fixture(scope="module", autouse=True)
+def pandas_display():
+    r"""Show dataframes independent of the pandas version.
+
+    Without a terminal,
+    the number of displayed columns
+    depends on the pandas version.
+
+    """
+    with pd.option_context("display.max_columns", 5, "display.width", 100):
+        yield
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -75,13 +91,23 @@ def public_repository():
     audb.config.REPOSITORIES.pop()
 
 
+# Doctests show dataframes as displayed by ``pandas>=3.1``,
+# which uses the same number of decimal places
+# for all timedelta values of a column.
+# Older versions of pandas drop trailing zeros,
+# and would fail the doctests
+DOCTESTS_SUPPORTED = audeer.LooseVersion(pd.__version__) >= audeer.LooseVersion("3.1")
+
+
 # Collect doctests
-pytest_collect_file = sybil.Sybil(
-    parsers=[DocTestParser(optionflags=ELLIPSIS + NORMALIZE_WHITESPACE)],
-    patterns=["*.py"],
-    fixtures=[
-        "cache",
-        "public_repository",
-    ],
-    setup=imports,
-).pytest()
+if DOCTESTS_SUPPORTED:
+    pytest_collect_file = sybil.Sybil(
+        parsers=[DocTestParser(optionflags=ELLIPSIS + NORMALIZE_WHITESPACE)],
+        patterns=["*.py"],
+        fixtures=[
+            "cache",
+            "pandas_display",
+            "public_repository",
+        ],
+        setup=imports,
+    ).pytest()

@@ -67,7 +67,7 @@ dev = [
     'sphinx-audeering-theme >=1.4.1',
     'sphinx-autodoc-typehints',
     'sphinx-copybutton',
-    'sybil',
+    'sybil >=9.2.0',
 ]   
 
 
@@ -106,6 +106,13 @@ addopts = '''
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
 ]
+
+
+# ----- coverage ----------------------------------------------------------
+#
+[tool.coverage.run]
+# The doctest fixtures are only used with pandas>=3.1
+omit = ['audb/core/conftest.py']
 
 
 # ----- ruff --------------------------------------------------------------

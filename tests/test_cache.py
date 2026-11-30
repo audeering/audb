@@ -1,5 +1,6 @@
 import os
 
+import pandas as pd
 import pytest
 
 import audeer
@@ -50,13 +51,17 @@ def test_empty_shared_cache(shared_cache):
     # See https://github.com/audeering/audb/issues/125
     audeer.rmdir(shared_cache)
     assert not os.path.exists(shared_cache)
-    df = audb.cached(shared=True)
-    assert len(df) == 0
+    df_non_existing = audb.cached(shared=True)
+    assert len(df_non_existing) == 0
     # Handle empty shared cache folder
     # See https://github.com/audeering/audb/issues/126
     audeer.mkdir(shared_cache)
     df = audb.cached(shared=True)
     assert "name" in df.columns
+    # Ensure same dtypes for non-existing and empty cache folder
+    pd.testing.assert_frame_equal(df, df_non_existing)
+    assert df["complete"].dtype == "bool"
+    assert df["mixdown"].dtype == "bool"
 
 
 def test_cached_name(cache):

@@ -9,8 +9,10 @@ from sybil.parsers.rest import PythonCodeBlockParser
 from sybil.parsers.rest import SkipParser
 
 import audb
+from audb.core.conftest import DOCTESTS_SUPPORTED
 from audb.core.conftest import cache  # noqa: F401
 from audb.core.conftest import imports
+from audb.core.conftest import pandas_display  # noqa: F401
 from audb.core.conftest import public_repository  # noqa: F401
 
 
@@ -73,36 +75,38 @@ parsers = [
     PythonCodeBlockParser(),
     SkipParser(),
 ]
-pytest_collect_file = sybil.sybil.SybilCollection(
-    (
-        sybil.Sybil(
-            parsers=parsers,
-            filenames=[
-                "authentication.rst",
-                "overview.rst",
-                "quickstart.rst",
-                "dependencies.rst",
-                "load.rst",
-                "audb.info.rst",
-            ],
-            fixtures=[
-                "cache",
-                "run_in_tmpdir",
-                "public_repository",
-            ],
-            setup=imports,
-        ),
-        sybil.Sybil(
-            parsers=parsers,
-            filenames=["publish.rst"],
-            fixtures=["cache", "run_in_tmpdir"],
-            setup=imports,
-        ),
-        sybil.Sybil(
-            parsers=parsers,
-            filenames=["configuration.rst", "caching.rst"],
-            fixtures=["default_configuration"],
-            setup=imports,
-        ),
-    )
-).pytest()
+if DOCTESTS_SUPPORTED:
+    pytest_collect_file = sybil.sybil.SybilCollection(
+        (
+            sybil.Sybil(
+                parsers=parsers,
+                filenames=[
+                    "authentication.rst",
+                    "overview.rst",
+                    "quickstart.rst",
+                    "dependencies.rst",
+                    "load.rst",
+                    "audb.info.rst",
+                ],
+                fixtures=[
+                    "cache",
+                    "pandas_display",
+                    "run_in_tmpdir",
+                    "public_repository",
+                ],
+                setup=imports,
+            ),
+            sybil.Sybil(
+                parsers=parsers,
+                filenames=["publish.rst"],
+                fixtures=["cache", "pandas_display", "run_in_tmpdir"],
+                setup=imports,
+            ),
+            sybil.Sybil(
+                parsers=parsers,
+                filenames=["configuration.rst", "caching.rst"],
+                fixtures=["default_configuration", "pandas_display"],
+                setup=imports,
+            ),
+        )
+    ).pytest()

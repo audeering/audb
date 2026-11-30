@@ -90,12 +90,12 @@ class DatabaseIterator(audformat.Database, metaclass=abc.ABCMeta):
         Request the first batch of data.
 
         >>> next(db)
-                                         duration  speaker transcription
+                                         duration speaker transcription
         file
-        wav/03a01Fa.wav    0 days 00:00:01.898250        3           a01
-        wav/03a01Nc.wav    0 days 00:00:01.611250        3           a01
-        wav/03a01Wa.wav 0 days 00:00:01.877812500        3           a01
-        wav/03a02Fc.wav    0 days 00:00:02.006250        3           a02
+        wav/03a01Fa.wav 0 days 00:00:01.898250000       3           a01
+        wav/03a01Nc.wav 0 days 00:00:01.611250000       3           a01
+        wav/03a01Wa.wav 0 days 00:00:01.877812500       3           a01
+        wav/03a02Fc.wav 0 days 00:00:02.006250000       3           a02
 
         During the iteration,
         the :class:`audb.DatabaseIterator` object
@@ -104,10 +104,10 @@ class DatabaseIterator(audformat.Database, metaclass=abc.ABCMeta):
         >>> db["files"].get(map={"speaker": "age"})
                                          duration transcription  age
         file
-        wav/03a01Fa.wav    0 days 00:00:01.898250           a01   31
-        wav/03a01Nc.wav    0 days 00:00:01.611250           a01   31
+        wav/03a01Fa.wav 0 days 00:00:01.898250000           a01   31
+        wav/03a01Nc.wav 0 days 00:00:01.611250000           a01   31
         wav/03a01Wa.wav 0 days 00:00:01.877812500           a01   31
-        wav/03a02Fc.wav    0 days 00:00:02.006250           a02   31
+        wav/03a02Fc.wav 0 days 00:00:02.006250000           a02   31
 
     """  # noqa: E501
 
@@ -274,7 +274,7 @@ class DatabaseIterator(audformat.Database, metaclass=abc.ABCMeta):
                 self._buffer = self._buffer.sample(frac=1)
 
             df2 = self._buffer.iloc[:buffer_read_length, :]
-            self._buffer.drop(index=df2.index, inplace=True)
+            self._buffer = self._buffer.drop(index=df2.index)
             df = pd.concat([df1, df2])
 
         else:
@@ -522,12 +522,12 @@ def stream(
         ...     verbose=False,
         ... )
         >>> next(db)
-                                         duration  speaker transcription
+                                         duration speaker transcription
         file
-        wav/14a05Fb.wav 0 days 00:00:03.128687500       14           a05
-        wav/15a05Eb.wav 0 days 00:00:03.993562500       15           a05
-        wav/12a05Nd.wav    0 days 00:00:03.185875       12           a05
-        wav/13a07Na.wav 0 days 00:00:01.911687500       13           a07
+        wav/14a05Fb.wav 0 days 00:00:03.128687500      14           a05
+        wav/15a05Eb.wav 0 days 00:00:03.993562500      15           a05
+        wav/12a05Nd.wav 0 days 00:00:03.185875000      12           a05
+        wav/13a07Na.wav 0 days 00:00:01.911687500      13           a07
 
     """
     if version is None:
