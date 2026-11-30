@@ -28,7 +28,7 @@ class OutputChecker(sybil.evaluators.doctest.OutputChecker):
 
     """
 
-    _timedelta_re = re.compile(r"(\d{2}:\d{2}:\d{2})(?:\.(\d*?)0*)?(?!\d)")
+    _timedelta_re = re.compile(r"(\d{2}:\d{2}:\d{2})(?:\.(?=\d)(\d*?)0*)?(?!\d)")
 
     def _normalize(self, text: str) -> str:
         return self._timedelta_re.sub(
