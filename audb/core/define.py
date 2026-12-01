@@ -112,3 +112,16 @@ SAMPLING_RATES = [8000, 16000, 22050, 24000, 44100, 48000]
 
 # Progress bar
 MAXIMUM_REFRESH_TIME = 1  # force progress bar to update every second
+
+# Partial download of archives
+#
+# If only some files of an archive are requested
+# and should be stored,
+# they are extracted from the archive on the backend
+# without downloading the whole archive,
+# as long as their size is below the given fraction of the archive size.
+# Otherwise, the whole archive is downloaded with a single request
+PARTIAL_ARCHIVE_MAX_FRACTION = 0.5
+# Maximum number of bytes requested at once from the backend
+# when extracting a file from an archive
+PARTIAL_ARCHIVE_CHUNK_SIZE = 16 * 1024 * 1024
