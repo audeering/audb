@@ -1,4 +1,5 @@
 from importlib.metadata import version as get_version
+import io
 import os
 
 import numpy as np
@@ -6,6 +7,7 @@ from packaging.version import Version
 import pandas as pd
 import pytest
 
+import audbackend
 import audeer
 import audformat
 import audiofile
@@ -531,3 +533,287 @@ def test_stream_mixed_media_format(tmpdir, repository):
     assert list(df.index) == expected_files
     for path in expected_files:
         assert os.path.exists(path)
+
+
+@pytest.fixture
+def parquet_db(tmpdir, repository) -> str:
+    r"""Publish a database with a filewise table stored as PARQUET file.
+
+    Returns:
+        name of database
+
+    """
+    name = "parquet-db"
+    db_root = audeer.mkdir(tmpdir, "build")
+    db = audformat.Database(name)
+    index = audformat.filewise_index([f"file{n}.wav" for n in range(5)])
+    create_audio_files(db_root, index)
+    db.schemes["quality"] = audformat.Scheme("int")
+    db["files"] = audformat.Table(index)
+    db["files"]["quality"] = audformat.Column(scheme_id="quality")
+    db["files"]["quality"].set([1, 1, 2, 2, 3])
+    db.save(db_root, storage_format="parquet")
+    audb.publish(db_root, "1.0.0", repository, verbose=False)
+    audb.publish(db_root, "2.0.0", repository, previous_version="1.0.0", verbose=False)
+    return name
+
+
+def _stream_all(db: audb.DatabaseIterator) -> pd.DataFrame:
+    r"""Concatenate all batches of a stream."""
+    return pd.concat(list(db))
+
+
+def test_stream_table_from_backend(cache, parquet_db):
+    r"""Stream PARQUET table directly from backend.
+
+    If the table is not in cache,
+    it should not be downloaded,
+    but read in batches from the backend,
+    see https://github.com/audeering/audb/issues/600
+
+    """
+    db = audb.stream(
+        parquet_db,
+        "files",
+        version="1.0.0",
+        batch_size=2,
+        only_metadata=True,
+        full_path=False,
+        verbose=False,
+    )
+    assert isinstance(db, audb.core.stream.DatabaseIteratorParquet)
+    assert db._file is not None
+    df = _stream_all(db)
+    assert db._file.closed
+    assert not os.path.exists(os.path.join(db.root, "db.files.parquet"))
+
+    # Header is in cache, but table is still streamed from backend
+    db2 = audb.stream(
+        parquet_db,
+        "files",
+        version="1.0.0",
+        batch_size=2,
+        only_metadata=True,
+        full_path=False,
+        verbose=False,
+    )
+    assert db2._file is not None
+    pd.testing.assert_frame_equal(_stream_all(db2), df)
+    assert not os.path.exists(os.path.join(db.root, "db.files.parquet"))
+
+    expected = audb.load(
+        parquet_db,
+        version="1.0.0",
+        only_metadata=True,
+        full_path=False,
+        verbose=False,
+    )["files"].get()
+    pd.testing.assert_frame_equal(df, expected)
+
+    # Table in cache is not streamed from backend
+    db = audb.stream(
+        parquet_db,
+        "files",
+        version="1.0.0",
+        batch_size=2,
+        only_metadata=True,
+        full_path=False,
+        verbose=False,
+    )
+    assert db._file is None
+    pd.testing.assert_frame_equal(_stream_all(db), expected)
+
+    # Table in cache of other version is copied
+    db = audb.stream(
+        parquet_db,
+        "files",
+        version="2.0.0",
+        batch_size=2,
+        only_metadata=True,
+        full_path=False,
+        verbose=False,
+    )
+    assert db._file is None
+    assert os.path.exists(os.path.join(db.root, "db.files.parquet"))
+    pd.testing.assert_frame_equal(_stream_all(db), expected)
+
+
+def test_stream_table_cached_while_waiting_for_lock(cache, parquet_db, monkeypatch):
+    r"""Use table cached by another process while waiting for the lock.
+
+    The cache folder is inspected
+    before the lock of the cache folder is acquired.
+    If another process stores the table in the cache in between,
+    the table should be read from the cache,
+    and not from the backend.
+
+    """
+
+    def is_empty(path):
+        # Simulate another process filling the cache
+        # after the cache folder was found empty
+        audb.load(
+            parquet_db,
+            version="1.0.0",
+            only_metadata=True,
+            verbose=False,
+        )
+        return True
+
+    monkeypatch.setattr(audb.core.stream, "is_empty", is_empty)
+    db = audb.stream(
+        parquet_db,
+        "files",
+        version="1.0.0",
+        batch_size=2,
+        only_metadata=True,
+        full_path=False,
+        verbose=False,
+    )
+    assert os.path.exists(os.path.join(db.root, "db.files.parquet"))
+    assert db._file is None
+    assert len(_stream_all(db)) == 5
+
+
+def test_stream_table_from_backend_with_media(cache, parquet_db):
+    r"""Stream PARQUET table from backend and load media."""
+    db = audb.stream(
+        parquet_db,
+        "files",
+        version="1.0.0",
+        batch_size=3,
+        verbose=False,
+    )
+    assert db._file is not None
+    df = next(db)
+    assert len(df) == 3
+    for file in df.index:
+        assert os.path.exists(file)
+    assert not os.path.exists(os.path.join(db.root, "db.files.parquet"))
+
+
+def test_stream_table_from_backend_not_supported(cache, parquet_db, monkeypatch):
+    r"""Download table if backend does not support random access."""
+
+    def _open_file(self, path):
+        raise NotImplementedError()
+
+    monkeypatch.setattr(audbackend.backend.FileSystem, "_open_file", _open_file)
+    db = audb.stream(
+        parquet_db,
+        "files",
+        version="1.0.0",
+        only_metadata=True,
+        verbose=False,
+    )
+    assert db._file is None
+    assert os.path.exists(os.path.join(db.root, "db.files.parquet"))
+    assert len(_stream_all(db)) == 5
+
+
+def test_stream_table_from_backend_error(cache, parquet_db, monkeypatch):
+    r"""Raise backend errors when opening the table on the backend."""
+
+    def _open_file(self, path):
+        raise OSError("network error")
+
+    monkeypatch.setattr(audbackend.backend.FileSystem, "_open_file", _open_file)
+    with pytest.raises(audbackend.BackendError) as ex:
+        audb.stream(
+            parquet_db,
+            "files",
+            version="1.0.0",
+            only_metadata=True,
+            verbose=False,
+        )
+    assert isinstance(ex.value.exception, OSError)
+
+
+class _FailingFile(io.FileIO):
+    r"""File object that fails reading on request."""
+
+    fail = False
+
+    def readinto(self, buffer):
+        if _FailingFile.fail:
+            raise OSError("network error")
+        return super().readinto(buffer)
+
+
+@pytest.fixture
+def failing_files(monkeypatch) -> list:
+    r"""Let file-system backend open files that can fail reading.
+
+    Reading fails
+    as long as ``_FailingFile.fail`` is ``True``.
+
+    Returns:
+        list of files opened on the backend
+
+    """
+    files = []
+
+    def _open_file(self, path):
+        file = _FailingFile(self._expand(path))
+        files.append(file)
+        return file
+
+    monkeypatch.setattr(audbackend.backend.FileSystem, "_open_file", _open_file)
+    monkeypatch.setattr(_FailingFile, "fail", False)
+    return files
+
+
+@pytest.mark.parametrize("shuffle", [False, True])
+def test_stream_table_from_backend_read_error(
+    cache, parquet_db, monkeypatch, failing_files, shuffle
+):
+    r"""Raise backend errors when reading the table from the backend.
+
+    The table file should be closed,
+    and all following iterations
+    should raise the error as well,
+    instead of signaling the end of the table.
+
+    """
+    db = audb.stream(
+        parquet_db,
+        "files",
+        version="1.0.0",
+        batch_size=2,
+        shuffle=shuffle,
+        buffer_size=2,
+        only_metadata=True,
+        full_path=False,
+        verbose=False,
+    )
+    assert not db._file.closed
+
+    monkeypatch.setattr(_FailingFile, "fail", True)
+    with pytest.raises(audbackend.BackendError) as ex:
+        next(db)
+    assert isinstance(ex.value.exception, OSError)
+    assert db._file.closed
+
+    # Error is raised again, even if the backend has recovered
+    monkeypatch.setattr(_FailingFile, "fail", False)
+    with pytest.raises(audbackend.BackendError) as ex2:
+        next(db)
+    assert ex2.value is ex.value
+
+
+def test_stream_table_from_backend_initial_read_error(
+    cache, parquet_db, monkeypatch, failing_files
+):
+    r"""Close table file if its metadata cannot be read from the backend."""
+    monkeypatch.setattr(_FailingFile, "fail", True)
+    with pytest.raises(audbackend.BackendError) as ex:
+        audb.stream(
+            parquet_db,
+            "files",
+            version="1.0.0",
+            only_metadata=True,
+            verbose=False,
+        )
+    assert isinstance(ex.value.exception, OSError)
+    assert len(failing_files) == 1
+    assert failing_files[0].closed

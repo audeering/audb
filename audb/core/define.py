@@ -89,6 +89,10 @@ CACHED_VERSIONS_TIMEOUT = 10  # Timeout to acquire access to cached versions
 LOCK_FILE = ".lock"
 TIMEOUT_MSG = "Lock could not be acquired. Timeout exceeded."
 
+# Buffer size in bytes
+# used when streaming PARQUET tables from the backend
+STREAM_BUFFER_SIZE = 1024 * 1024  # 1 MB
+
 
 # Flavors
 class Format:
