@@ -529,11 +529,13 @@ def _table_missing_in_cache(
     db_root: str,
     deps: Dependencies,
     cache_root: str | None,
-    scan_for_missing_files: bool,
     num_workers: int | None,
 ) -> bool:
     r"""Check if table is missing in cache.
 
+    The table is always searched in ``db_root``,
+    as it might have been stored there by another process
+    while waiting for the lock of the cache folder.
     If the table is not found in ``db_root``,
     it is copied from other cached versions
     of the database,
@@ -546,8 +548,6 @@ def _table_missing_in_cache(
         db_root: database root
         deps: database dependencies
         cache_root: cache root
-        scan_for_missing_files: if ``False``
-            the table is not searched in ``db_root``
         num_workers: number of workers
 
     Returns:
@@ -555,10 +555,7 @@ def _table_missing_in_cache(
         nor in another cached version of the database
 
     """
-    if scan_for_missing_files:
-        missing_tables = _missing_files([table], "table", db_root, None, deps, False)
-    else:
-        missing_tables = [table]
+    missing_tables = _missing_files([table], "table", db_root, None, deps, False)
     if missing_tables:
         # Tables are identical for all flavors,
         # and are searched in the default flavor
@@ -765,7 +762,6 @@ def stream(
                 db_root,
                 deps,
                 cache_root,
-                scan_for_missing_files,
                 num_workers,
             )
         )

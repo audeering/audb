@@ -638,6 +638,43 @@ def test_stream_table_from_backend(cache, parquet_db):
     pd.testing.assert_frame_equal(_stream_all(db), expected)
 
 
+def test_stream_table_cached_while_waiting_for_lock(cache, parquet_db, monkeypatch):
+    r"""Use table cached by another process while waiting for the lock.
+
+    The cache folder is inspected
+    before the lock of the cache folder is acquired.
+    If another process stores the table in the cache in between,
+    the table should be read from the cache,
+    and not from the backend.
+
+    """
+
+    def is_empty(path):
+        # Simulate another process filling the cache
+        # after the cache folder was found empty
+        audb.load(
+            parquet_db,
+            version="1.0.0",
+            only_metadata=True,
+            verbose=False,
+        )
+        return True
+
+    monkeypatch.setattr(audb.core.stream, "is_empty", is_empty)
+    db = audb.stream(
+        parquet_db,
+        "files",
+        version="1.0.0",
+        batch_size=2,
+        only_metadata=True,
+        full_path=False,
+        verbose=False,
+    )
+    assert os.path.exists(os.path.join(db.root, "db.files.parquet"))
+    assert db._file is None
+    assert len(_stream_all(db)) == 5
+
+
 def test_stream_table_from_backend_with_media(cache, parquet_db):
     r"""Stream PARQUET table from backend and load media."""
     db = audb.stream(
