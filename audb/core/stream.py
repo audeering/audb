@@ -151,6 +151,9 @@ class DatabaseIterator(audformat.Database, metaclass=abc.ABCMeta):
         self._tmp_root = None
         self._tmp_media = set()
         self._backend_interface = None
+        # Other cached versions of the database with the same flavor,
+        # looked up when the first media file is missing in cache
+        self._cached_versions = None
 
         self._cleanup_database(db, table)
 
@@ -393,6 +396,11 @@ class DatabaseIterator(audformat.Database, metaclass=abc.ABCMeta):
     def _load_media_to_tmp(self, media: list[str]):
         r"""Load media files of batch, that are not in cache, to temporary folder.
 
+        Media files are copied
+        from other cached versions of the database,
+        if available there,
+        and otherwise downloaded from the backend.
+
         Media files of the previous batch
         stored in the temporary folder
         are removed first.
@@ -432,6 +440,28 @@ class DatabaseIterator(audformat.Database, metaclass=abc.ABCMeta):
             }
         else:
             self._tmp_media = set(missing_media)
+        # Copy media files from other cached versions of the database,
+        # before requesting them from the backend
+        if self._cached_versions is None:
+            self._cached_versions = _cached_versions(
+                self.name,
+                self._version,
+                flavor,
+                self._cache_root,
+            )
+        if self._cached_versions:
+            missing_media = _get_files_from_cache(
+                missing_media,
+                "media",
+                self._tmp_root,
+                self._deps,
+                self._cached_versions,
+                flavor,
+                self._num_workers,
+                self._verbose,
+            )
+            if not missing_media:
+                return
         if self._backend_interface is None:
             self._backend_interface = lookup_backend(self.name, self._version)
         _get_media_from_backend(
