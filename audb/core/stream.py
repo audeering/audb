@@ -188,10 +188,6 @@ class DatabaseIterator(audformat.Database, metaclass=abc.ABCMeta):
         # Load corresponding media files
         self._load_media(df)
 
-        # Map column values
-        if self._map is not None:
-            df = self[self._table].get(map=self._map)
-
         # Adjust full paths and file extensions in table
         _update_path(
             self,
@@ -202,6 +198,10 @@ class DatabaseIterator(audformat.Database, metaclass=abc.ABCMeta):
             self._num_workers,
             self._verbose,
         )
+
+        # Map column values after adjusting paths and file extensions
+        if self._map is not None:
+            df = self[self._table].get(map=self._map)
 
         return df
 
