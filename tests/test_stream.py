@@ -1,4 +1,5 @@
 from importlib.metadata import version as get_version
+import io
 import os
 
 import numpy as np
@@ -689,3 +690,93 @@ def test_stream_table_from_backend_error(cache, parquet_db, monkeypatch):
             verbose=False,
         )
     assert isinstance(ex.value.exception, OSError)
+
+
+class _FailingFile(io.FileIO):
+    r"""File object that fails reading on request."""
+
+    fail = False
+
+    def readinto(self, buffer):
+        if _FailingFile.fail:
+            raise OSError("network error")
+        return super().readinto(buffer)
+
+
+@pytest.fixture
+def failing_files(monkeypatch) -> list:
+    r"""Let file-system backend open files that can fail reading.
+
+    Reading fails
+    as long as ``_FailingFile.fail`` is ``True``.
+
+    Returns:
+        list of files opened on the backend
+
+    """
+    files = []
+
+    def _open_file(self, path):
+        file = _FailingFile(self._expand(path))
+        files.append(file)
+        return file
+
+    monkeypatch.setattr(audbackend.backend.FileSystem, "_open_file", _open_file)
+    monkeypatch.setattr(_FailingFile, "fail", False)
+    return files
+
+
+@pytest.mark.parametrize("shuffle", [False, True])
+def test_stream_table_from_backend_read_error(
+    cache, parquet_db, monkeypatch, failing_files, shuffle
+):
+    r"""Raise backend errors when reading the table from the backend.
+
+    The table file should be closed,
+    and all following iterations
+    should raise the error as well,
+    instead of signaling the end of the table.
+
+    """
+    db = audb.stream(
+        parquet_db,
+        "files",
+        version="1.0.0",
+        batch_size=2,
+        shuffle=shuffle,
+        buffer_size=2,
+        only_metadata=True,
+        full_path=False,
+        verbose=False,
+    )
+    assert not db._file.closed
+
+    monkeypatch.setattr(_FailingFile, "fail", True)
+    with pytest.raises(audbackend.BackendError) as ex:
+        next(db)
+    assert isinstance(ex.value.exception, OSError)
+    assert db._file.closed
+
+    # Error is raised again, even if the backend has recovered
+    monkeypatch.setattr(_FailingFile, "fail", False)
+    with pytest.raises(audbackend.BackendError) as ex2:
+        next(db)
+    assert ex2.value is ex.value
+
+
+def test_stream_table_from_backend_initial_read_error(
+    cache, parquet_db, monkeypatch, failing_files
+):
+    r"""Close table file if its metadata cannot be read from the backend."""
+    monkeypatch.setattr(_FailingFile, "fail", True)
+    with pytest.raises(audbackend.BackendError) as ex:
+        audb.stream(
+            parquet_db,
+            "files",
+            version="1.0.0",
+            only_metadata=True,
+            verbose=False,
+        )
+    assert isinstance(ex.value.exception, OSError)
+    assert len(failing_files) == 1
+    assert failing_files[0].closed

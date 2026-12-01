@@ -170,6 +170,9 @@ class DatabaseIterator(audformat.Database, metaclass=abc.ABCMeta):
         else:
             self._samples = batch_size
         self._buffer = pd.DataFrame()
+        # Error raised while reading from the table stream,
+        # after which the stream cannot be continued
+        self._error = None
         self._stream = self._initialize_stream()
 
     def __iter__(self) -> DatabaseIterator:
@@ -207,6 +210,7 @@ class DatabaseIterator(audformat.Database, metaclass=abc.ABCMeta):
 
         This method is called
         when the stream is exhausted,
+        or reading from it has failed,
         and can be implemented
         by classes inheriting from :class:`audb.DatabaseIterator`.
 
@@ -366,7 +370,16 @@ class DatabaseIterator(audformat.Database, metaclass=abc.ABCMeta):
         Returns:
             dataframe
 
+        Raises:
+            Exception: if reading from the table fails.
+                As the table stream cannot be continued afterwards,
+                its resources are released,
+                and the same error is raised
+                for all following calls
+
         """
+        if self._error is not None:
+            raise self._error
         try:
             df = self._postprocess_dataframe(
                 self._postprocess_batch(next(iter(self._stream)))
@@ -376,6 +389,13 @@ class DatabaseIterator(audformat.Database, metaclass=abc.ABCMeta):
             # at the last iteration,
             # when no remaining data is left
             df = pd.DataFrame()
+        except Exception as ex:
+            # A failed stream is exhausted,
+            # and would otherwise signal
+            # the end of the table in the next iteration
+            self._error = ex
+            self._close()
+            raise
         return df
 
 
@@ -432,7 +452,11 @@ class DatabaseIteratorParquet(DatabaseIterator):
         # Binary file object of the table file on the backend,
         # or ``None`` if table is read from cache
         self._file = file
-        super().__init__(db, table, **kwargs)
+        try:
+            super().__init__(db, table, **kwargs)
+        except Exception:
+            self._close()
+            raise
 
     def __del__(self):
         r"""Close table file on backend."""
