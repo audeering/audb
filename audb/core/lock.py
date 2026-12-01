@@ -66,28 +66,59 @@ class FolderLock:
         self.warning_timeout = warning_timeout
 
     def __enter__(self) -> "FolderLock":
-        r"""Acquire the lock(s)."""
-        for lock in self.locks:
-            remaining_time = self.timeout
-            acquired = False
-            # First try to acquire lock in warning_timeout time
-            if self.warning_timeout < self.timeout:
-                try:
-                    lock.acquire(timeout=self.warning_timeout)
-                    acquired = True
-                except filelock.Timeout:
-                    warnings.warn(
-                        f"Lock could not be acquired immediately.\n"
-                        "Another process might be loading the same database.\n"
-                        f"Still trying for {self.timeout - self.warning_timeout:.1f} "
-                        "more seconds...\n"
-                    )
-                    remaining_time = self.timeout - self.warning_timeout
+        r"""Acquire the lock(s).
 
-            if not acquired:
-                lock.acquire(timeout=remaining_time)
+        If one of the locks cannot be acquired,
+        the locks acquired so far are released
+        before the error is raised.
+        As ``__exit__`` is not called
+        when ``__enter__`` raises,
+        they would otherwise stay held
+        until the object is finalized.
+
+        """
+        acquired_locks = []
+        try:
+            for lock in self.locks:
+                self._acquire(lock)
+                acquired_locks.append(lock)
+        except BaseException:
+            for lock in reversed(acquired_locks):
+                lock.release()
+            raise
 
         return self
+
+    def _acquire(self, lock: filelock.FileLock) -> None:
+        r"""Acquire a single lock.
+
+        Shows a warning to the user
+        if the lock could not be acquired
+        within ``warning_timeout`` seconds.
+
+        Args:
+            lock: lock to acquire
+
+        Raises:
+            :class:`filelock.Timeout`: if a timeout is reached
+
+        """
+        remaining_time = self.timeout
+        # First try to acquire lock in warning_timeout time
+        if self.warning_timeout < self.timeout:
+            try:
+                lock.acquire(timeout=self.warning_timeout)
+                return
+            except filelock.Timeout:
+                warnings.warn(
+                    f"Lock could not be acquired immediately.\n"
+                    "Another process might be loading the same database.\n"
+                    f"Still trying for {self.timeout - self.warning_timeout:.1f} "
+                    "more seconds...\n"
+                )
+                remaining_time = self.timeout - self.warning_timeout
+
+        lock.acquire(timeout=remaining_time)
 
     def __exit__(
         self,

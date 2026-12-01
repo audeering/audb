@@ -189,3 +189,39 @@ def test_lock_warning_and_failure(tmpdir):
             with pytest.raises(lock_error, match=re.escape(lock_error_msg)):
                 with FolderLock(folder, warning_timeout=0.1, timeout=0.2):
                     pass
+
+
+@pytest.mark.parametrize("blocked", [1, 2])
+def test_lock_release_on_timeout(tmpdir, blocked):
+    """Test locks are released if a later lock runs into a timeout.
+
+    When locking several folders,
+    and one of them cannot be acquired,
+    the locks acquired before
+    have to be released directly,
+    and not only when the lock object is finalized.
+
+    Args:
+        tmpdir: tmpdir fixture
+        blocked: index of folder,
+            for which the lock cannot be acquired
+
+    """
+    folders = [audeer.mkdir(tmpdir, name) for name in ["a", "b", "c"]]
+    # Hold one lock to force a timeout
+    with FolderLock(folders[blocked]):
+        # Keep a reference to the lock object,
+        # to ensure it is not finalized
+        lock = FolderLock(folders, warning_timeout=0.1, timeout=0.2)
+        with pytest.warns(UserWarning, match="Lock could not be acquired"):
+            with pytest.raises(filelock.Timeout):
+                with lock:
+                    pass
+        for n, folder in enumerate(folders):
+            if n == blocked:
+                continue
+            with filelock.FileLock(get_lock_file(folder), timeout=0):
+                pass
+    # Lock object can be reused afterwards
+    with lock:
+        pass
