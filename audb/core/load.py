@@ -609,19 +609,22 @@ def _get_media_from_backend(
                 os.path.join(db_root, file),
             )
 
-    audeer.run_tasks(
-        job,
-        params=[
-            ([archive, version, files], {})
-            for (archive, version), files in archives.items()
-        ],
-        num_workers=num_workers,
-        progress_bar=verbose,
-        task_description="Load media",
-        maximum_refresh_time=define.MAXIMUM_REFRESH_TIME,
-    )
-
-    audeer.rmdir(db_root_tmp)
+    try:
+        audeer.run_tasks(
+            job,
+            params=[
+                ([archive, version, files], {})
+                for (archive, version), files in archives.items()
+            ],
+            num_workers=num_workers,
+            progress_bar=verbose,
+            task_description="Load media",
+            maximum_refresh_time=define.MAXIMUM_REFRESH_TIME,
+        )
+    finally:
+        # Remove temporary folder
+        # also if loading from backend has failed
+        audeer.rmdir(db_root_tmp)
 
 
 def _get_tables_from_backend(
