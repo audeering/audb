@@ -1026,6 +1026,121 @@ def test_stream_cache_media_relative_path(cache, parquet_db):
         assert os.path.exists(os.path.join(tmp_root, file))
 
 
+@pytest.fixture
+def archive_db(tmpdir, repository) -> str:
+    r"""Publish a database storing all media files in a single archive.
+
+    Returns:
+        name of database
+
+    """
+    name = "archive-db"
+    db_root = audeer.mkdir(tmpdir, "build")
+    db = audformat.Database(name)
+    index = audformat.filewise_index([f"audio/file{n}.wav" for n in range(10)])
+    audeer.mkdir(db_root, "audio")
+    create_audio_files(db_root, index)
+    db.schemes["quality"] = audformat.Scheme("int")
+    db["files"] = audformat.Table(index)
+    db["files"]["quality"] = audformat.Column(scheme_id="quality")
+    db["files"]["quality"].set(range(10))
+    db.save(db_root, storage_format="parquet")
+    audb.publish(
+        db_root,
+        "1.0.0",
+        repository,
+        archives={file: "bundle" for file in index},
+        verbose=False,
+    )
+    return name
+
+
+@pytest.mark.parametrize(
+    "batch_size, flavor, expected_archive_downloads",
+    [
+        # Small part of archive requested,
+        # extract only requested files from archive on backend
+        (2, {}, 0),
+        (2, {"format": "flac", "sampling_rate": 8000}, 0),
+        # Large part of archive requested,
+        # download whole archive
+        (5, {}, 2),
+        (5, {"format": "flac", "sampling_rate": 8000}, 2),
+    ],
+)
+def test_stream_cache_media_archive(
+    cache,
+    monkeypatch,
+    archive_db,
+    batch_size,
+    flavor,
+    expected_archive_downloads,
+):
+    r"""Store only requested files of an archive in temporary folder.
+
+    If a batch requests only a small part of the files
+    stored in an archive,
+    the archive should not be downloaded,
+    but only the requested files extracted from it.
+    In any case,
+    only the requested files should be stored
+    in the temporary folder.
+
+    """
+    archive_downloads = []
+    get_archive = audbackend.interface.Versioned.get_archive
+
+    def spy(self, src_path, *args, **kwargs):
+        archive_downloads.append(src_path)
+        return get_archive(self, src_path, *args, **kwargs)
+
+    monkeypatch.setattr(audbackend.interface.Versioned, "get_archive", spy)
+
+    db = audb.stream(
+        archive_db,
+        "files",
+        version="1.0.0",
+        batch_size=batch_size,
+        cache_media=False,
+        verbose=False,
+        **flavor,
+    )
+    ext = flavor.get("format", "wav")
+    sampling_rate = flavor.get("sampling_rate", 16000)
+    n = 0
+    for df in db:
+        tmp_root = _tmp_folders(db.root)[0]
+        expected_files = [
+            os.path.join(tmp_root, "audio", f"file{m}.{ext}")
+            for m in range(n, n + batch_size)
+        ]
+        assert list(df.index) == expected_files
+        assert audeer.list_file_names(tmp_root, recursive=True) == expected_files
+        for file in expected_files:
+            signal, fs = audiofile.read(file)
+            assert fs == sampling_rate
+            assert signal.shape == (sampling_rate,)
+        n += batch_size
+    assert n == 10
+    assert len(archive_downloads) == expected_archive_downloads
+    assert _tmp_folders(db.root) == []
+
+
+def test_load_media_archive(cache, archive_db):
+    r"""Store all files of an archive in cache when loading media."""
+    files = audb.load_media(
+        archive_db,
+        "audio/file0.wav",
+        version="1.0.0",
+        verbose=False,
+    )
+    assert len(files) == 1
+    audio_root = os.path.dirname(files[0])
+    assert audeer.list_file_names(audio_root, basenames=True) == [
+        f"file{n}.wav" for n in range(10)
+    ]
+
+
 def test_stream_cache_media_garbage_collected(cache, parquet_db):
     r"""Remove temporary folder if iterator is garbage collected."""
     db = audb.stream(
