@@ -898,6 +898,77 @@ def test_stream_cache_media_partly_cached(cache, parquet_db):
     assert list(df.index) == [os.path.join(tmp_root, "file3.wav"), cached_file]
 
 
+@pytest.mark.parametrize("format", [None, "flac"])
+def test_stream_cache_media_other_version_cached(
+    cache, parquet_db, monkeypatch, format
+):
+    r"""Copy media files from other cached versions of the database.
+
+    Media files missing in the cache of the requested version,
+    but available in the cache of another version,
+    should be copied from there to the temporary folder,
+    without requesting them from the backend.
+
+    """
+    ext = format or "wav"
+    cached_files = audb.load_media(
+        parquet_db,
+        ["file0.wav", "file1.wav", "file2.wav"],
+        version="1.0.0",
+        format=format,
+        verbose=False,
+    )
+    db = audb.stream(
+        parquet_db,
+        "files",
+        version="2.0.0",
+        batch_size=3,
+        format=format,
+        cache_media=False,
+        verbose=False,
+    )
+
+    backend_files = []
+    get_media_from_backend = audb.core.stream._get_media_from_backend
+
+    def track_backend(name, media, *args, **kwargs):
+        backend_files.extend(media)
+        return get_media_from_backend(name, media, *args, **kwargs)
+
+    monkeypatch.setattr(audb.core.stream, "_get_media_from_backend", track_backend)
+
+    # All media files of batch are available in other version
+    df = next(db)
+    assert backend_files == []
+    assert len(_tmp_folders(db.root)) == 1
+    tmp_root = _tmp_folders(db.root)[0]
+    assert list(df.index) == [
+        os.path.join(tmp_root, f"file{n}.{ext}") for n in range(3)
+    ]
+    for file in df.index:
+        assert os.path.exists(file)
+        # Not stored in cache of requested version
+        assert not os.path.exists(os.path.join(db.root, os.path.basename(file)))
+    # Other version is not changed
+    for file in cached_files:
+        assert os.path.exists(file)
+
+    # Remaining media files are requested from backend
+    df = next(db)
+    assert backend_files == ["file3.wav", "file4.wav"]
+    assert not os.path.exists(tmp_root)
+    tmp_root = _tmp_folders(db.root)[0]
+    assert list(df.index) == [
+        os.path.join(tmp_root, f"file{n}.{ext}") for n in range(3, 5)
+    ]
+    for file in df.index:
+        assert os.path.exists(file)
+
+    with pytest.raises(StopIteration):
+        next(db)
+    assert _tmp_folders(db.root) == []
+
+
 def test_stream_cache_media_all_cached(cache, parquet_db):
     r"""No temporary folder if all media of a batch are in cache."""
     audb.load(parquet_db, version="1.0.0", verbose=False)
