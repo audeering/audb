@@ -1156,3 +1156,32 @@ def test_stream_cache_media_garbage_collected(cache, parquet_db):
     assert len(_tmp_folders(root)) == 1
     del db
     assert _tmp_folders(root) == []
+
+
+def test_stream_cache_media_backend_error(cache, parquet_db, monkeypatch):
+    r"""Remove all temporary folders if loading media from backend fails."""
+
+    def get_archive(self, *args, **kwargs):
+        # Leave a file in the temporary download folder,
+        # to mimic an interrupted download
+        tmp_root = kwargs["tmp_root"]
+        audeer.touch(tmp_root, "partial-download")
+        raise RuntimeError("backend failure")
+
+    monkeypatch.setattr(audbackend.interface.Versioned, "get_archive", get_archive)
+
+    db = audb.stream(
+        parquet_db,
+        "files",
+        version="1.0.0",
+        batch_size=2,
+        cache_media=False,
+        verbose=False,
+    )
+    root = db.root
+    with pytest.raises(RuntimeError, match="backend failure"):
+        next(db)
+    # Intermediate folder used during download is removed directly
+    assert [folder for folder in _tmp_folders(root) if folder.endswith("~")] == []
+    del db
+    assert _tmp_folders(root) == []
