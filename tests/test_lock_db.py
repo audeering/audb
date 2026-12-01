@@ -527,6 +527,49 @@ def test_lock_load_from_cached_versions(
     audb.core.define.CACHED_VERSIONS_TIMEOUT = cached_version_timeout
 
 
+@pytest.mark.parametrize(
+    "set_repositories",
+    ["file-system"],
+    indirect=True,
+)
+def test_lock_load_attachment_from_cached_versions(
+    monkeypatch,
+    set_repositories,
+):
+    """Test attachments are loaded from backend when cached version is locked.
+
+    When the cache folder of another version
+    of the database is locked,
+    the attachments cannot be copied from it.
+    Instead of failing,
+    they should then be loaded from the backend,
+    as it is done for media and table files.
+
+    """
+    # ensure immediate timeout if cache folder is locked
+    monkeypatch.setattr(audb.core.define, "CACHED_VERSIONS_TIMEOUT", 0)
+
+    # load version 1.0.0
+    db_v1 = audb.load(
+        DB_NAME,
+        version="1.0.0",
+        verbose=False,
+    )
+
+    # acquire the folder lock of version 1.0.0
+    with audb.core.lock.FolderLock(db_v1.root):
+        paths = audb.load_attachment(
+            DB_NAME,
+            "folder",
+            version="2.0.0",
+            verbose=False,
+        )
+
+    assert len(paths) == 3
+    for path in paths:
+        assert os.path.exists(path)
+
+
 def load_attachment(config):
     with _applied_config(config):
         return audb.load_attachment(
