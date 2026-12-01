@@ -473,6 +473,7 @@ class DatabaseIterator(audformat.Database, metaclass=abc.ABCMeta):
             self._backend_interface,
             self._num_workers,
             self._verbose,
+            only_requested=True,
         )
 
     def _postprocess_batch(self, batch: object) -> pd.DataFrame:
