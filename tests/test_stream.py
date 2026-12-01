@@ -345,6 +345,45 @@ class TestStreaming:
             )
         pd.testing.assert_frame_equal(df, expected_df)
 
+    @pytest.mark.parametrize("full_path", [False, True])
+    def test_map_format(self, full_path: bool):
+        r"""Test file extension in index when mapping scheme labels.
+
+        When requesting a different file format,
+        the file extension in the index of the table
+        has to be updated
+        independent of the ``map`` argument.
+        """
+        map = {"speaker": "year-of-birth"}
+        db = audb.stream(
+            self.name,
+            "files",
+            version=self.version,
+            map=map,
+            batch_size=16,
+            only_metadata=True,
+            format="flac",
+            full_path=full_path,
+            verbose=False,
+        )
+        df = next(db)
+        expected_df = audb.load_table(
+            self.name,
+            "files",
+            version=self.version,
+            map=map,
+            verbose=False,
+        )
+        expected_files = [f"file{n}.flac" for n in range(5)]
+        if full_path:
+            expected_files = [os.path.join(db.root, file) for file in expected_files]
+        expected_df.index = pd.Index(
+            expected_files,
+            dtype=df.index.dtype,
+            name=expected_df.index.name,
+        )
+        pd.testing.assert_frame_equal(df, expected_df)
+
     @pytest.mark.parametrize(
         "only_metadata, table, expected_number_of_media_files",
         [
