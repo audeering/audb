@@ -862,3 +862,41 @@ def test_stream_table_from_backend_initial_read_error(
     assert isinstance(ex.value.exception, OSError)
     assert len(failing_files) == 1
     assert failing_files[0].closed
+
+
+def test_stream_shuffle_duplicated_index(tmpdir, cache, repository, monkeypatch):
+    r"""Stream shuffled table with duplicated index entries.
+
+    All rows of the table should be returned.
+    ``audb.publish()`` rejects such tables since version 1.2.0,
+    so the check is skipped to mimic an older database,
+    see https://github.com/audeering/audb/issues/608
+
+    """
+    name = "duplicated-index-db"
+    db_root = audeer.mkdir(tmpdir, "build")
+    db = audformat.Database(name)
+    index = audformat.filewise_index(["a.wav", "b.wav", "a.wav", "c.wav"])
+    create_audio_files(db_root, index)
+    db.schemes["quality"] = audformat.Scheme("int")
+    db["files"] = audformat.Table(index)
+    db["files"]["quality"] = audformat.Column(scheme_id="quality")
+    # Column.set() does not support a duplicated index
+    db["files"].df["quality"] = [0, 1, 2, 3]
+    db.save(db_root)
+    monkeypatch.setattr(
+        audb.core.publish, "_check_for_duplicates", lambda *args, **kwargs: None
+    )
+    audb.publish(db_root, "1.0.0", repository, verbose=False)
+    db = audb.stream(
+        name,
+        "files",
+        version="1.0.0",
+        batch_size=1,
+        buffer_size=4,
+        shuffle=True,
+        only_metadata=True,
+        verbose=False,
+    )
+    df = _stream_all(db)
+    assert sorted(df["quality"]) == [0, 1, 2, 3]
