@@ -1211,6 +1211,76 @@ def test_publish_without_repository_multiple_repositories(tmpdir, monkeypatch):
     assert not os.path.exists(audeer.path(host, "repo1", name, "3.0.0"))
 
 
+@pytest.mark.parametrize(
+    "failing_file, file_uploaded",
+    [
+        ("db.parquet", False),
+        ("db.yaml", False),
+        ("db.yaml", True),
+    ],
+)
+def test_publish_error_upload(
+    tmpdir,
+    repository,
+    monkeypatch,
+    failing_file,
+    file_uploaded,
+):
+    r"""Test failing upload of dependency table or header.
+
+    The header is uploaded last,
+    and makes a new version visible.
+    If the upload of the dependency table or header fails,
+    the version does not exist,
+    the user has to be informed,
+    and it must be possible to publish again
+    from the same folder.
+
+    Args:
+        tmpdir: tmpdir fixture
+        repository: repository fixture
+        monkeypatch: monkeypatch fixture
+        failing_file: file for which the upload fails
+        file_uploaded: if ``True``
+            the error is raised
+            after the file was stored on the backend
+
+    """
+    name = "test-failing-upload"
+    build_dir = audeer.mkdir(tmpdir, "build")
+    db = audformat.Database(name)
+    db["table"] = audformat.MiscTable(pd.Index([0, 1], name="idx"))
+    db["table"]["column"] = audformat.Column()
+
+    put_file = audbackend.interface.Versioned.put_file
+
+    def failing_put_file(self, src_path, dst_path, *args, **kwargs):
+        fails = dst_path.endswith(failing_file)
+        if not fails or file_uploaded:
+            put_file(self, src_path, dst_path, *args, **kwargs)
+        if fails:
+            raise ConnectionError("Lost connection")
+
+    published_versions = []
+    # Publish first version, and an update of it
+    for version, values in [("1.0.0", ["a", "b"]), ("2.0.0", ["c", "d"])]:
+        db["table"]["column"].set(values)
+        db.save(build_dir)
+
+        with monkeypatch.context() as m:
+            m.setattr(audbackend.interface.Versioned, "put_file", failing_put_file)
+            with pytest.raises(ConnectionError, match="Lost connection"):
+                audb.publish(build_dir, version, repository, verbose=False)
+        assert audb.versions(name) == published_versions
+
+        # Publish again from the same folder
+        audb.publish(build_dir, version, repository, verbose=False)
+        published_versions.append(version)
+        assert audb.versions(name) == published_versions
+        df = audb.load_table(name, "table", version=version, verbose=False)
+        assert df["column"].tolist() == values
+
+
 def test_publish_error_repository_does_not_exist(tmpdir, repository):
     db = audformat.Database("test")
     db.save(tmpdir)
