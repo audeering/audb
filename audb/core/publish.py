@@ -1009,12 +1009,14 @@ def _publish(
             local_header = os.path.join(db_root, define.HEADER_FILE)
             remote_header = backend_interface.join("/", db.name, define.HEADER_FILE)
             backend_interface.put_file(local_header, remote_header, version)
-        except Exception:  # pragma: no cover
+        except Exception:
             # after the header is published
             # the new version becomes visible,
             # so if something goes wrong here
-            # we better clean up
+            # we better clean up,
+            # and tell the user that publishing has failed
             if backend_interface.exists(remote_header, version):
                 backend_interface.remove_file(remote_header, version)
+            raise
 
     return deps

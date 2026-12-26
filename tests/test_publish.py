@@ -1211,6 +1211,55 @@ def test_publish_without_repository_multiple_repositories(tmpdir, monkeypatch):
     assert not os.path.exists(audeer.path(host, "repo1", name, "3.0.0"))
 
 
+@pytest.mark.parametrize("header_uploaded", [False, True])
+def test_publish_error_header_upload(
+    tmpdir,
+    repository,
+    monkeypatch,
+    header_uploaded,
+):
+    r"""Test that a failing upload of the header raises an error.
+
+    The header is uploaded last,
+    and makes a new version visible.
+    If its upload fails,
+    the version does not exist,
+    and the user has to be informed.
+
+    Args:
+        tmpdir: tmpdir fixture
+        repository: repository fixture
+        monkeypatch: monkeypatch fixture
+        header_uploaded: if ``True``
+            the error is raised
+            after the header was stored on the backend
+
+    """
+    name = "test-header-upload"
+    build_dir = audeer.mkdir(tmpdir, "build")
+    db = audformat.Database(name)
+    db["table"] = audformat.MiscTable(pd.Index([0, 1], name="idx"))
+    db["table"]["column"] = audformat.Column()
+    db["table"]["column"].set(["a", "b"])
+    db.save(build_dir)
+
+    put_file = audbackend.interface.Versioned.put_file
+
+    def failing_put_file(self, src_path, dst_path, *args, **kwargs):
+        is_header = dst_path.endswith("db.yaml")
+        if not is_header or header_uploaded:
+            put_file(self, src_path, dst_path, *args, **kwargs)
+        if is_header:
+            raise ConnectionError("Lost connection")
+
+    monkeypatch.setattr(audbackend.interface.Versioned, "put_file", failing_put_file)
+
+    with pytest.raises(ConnectionError, match="Lost connection"):
+        audb.publish(build_dir, "1.0.0", repository, verbose=False)
+
+    assert audb.versions(name) == []
+
+
 def test_publish_error_repository_does_not_exist(tmpdir, repository):
     db = audformat.Database("test")
     db.save(tmpdir)
