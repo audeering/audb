@@ -85,6 +85,11 @@ def _find_tables(
     but also altered tables
     as those have been deleted
     in a previous step.
+    A table is also missing,
+    if it is only stored in ``db_root``
+    in another format than in ``deps``,
+    as the storage format can change
+    between versions of a database.
 
     Args:
         db_header: database header
@@ -101,9 +106,10 @@ def _find_tables(
     tables = []
 
     def job(table: str):
-        if not os.path.exists(
-            os.path.join(db_root, f"db.{table}.csv")
-        ) and not os.path.exists(os.path.join(db_root, f"db.{table}.parquet")):
+        table_file = f"db.{table}.csv"
+        if table_file not in deps:
+            table_file = f"db.{table}.parquet"
+        if not os.path.exists(os.path.join(db_root, table_file)):
             tables.append(table)
 
     audeer.run_tasks(
@@ -230,17 +236,8 @@ def _get_tables(
     """
 
     def job(table: str):
-        pkl_file = f"db.{table}.pkl"
         csv_file = f"db.{table}.csv"
         parquet_file = f"db.{table}.parquet"
-
-        # If a pickled version of the table exists,
-        # we have to remove it to make sure that
-        # later on the new CSV tables are loaded.
-        # This can happen if we upgrade an existing
-        # database to a different version.
-        if os.path.exists(os.path.join(db_root, pkl_file)):
-            os.remove(os.path.join(db_root, pkl_file))
 
         # Table file in CSV format is stored in ZIP archive on backend,
         # table file in PARQUET format is stored as PARQUET file on backend.
@@ -263,6 +260,17 @@ def _get_tables(
                 os.path.join(db_root_tmp, table_file),
                 deps.version(table_file),
             )
+
+        # If other files of the table exist,
+        # we have to remove them to make sure that
+        # later on the new table file is loaded.
+        # This can happen if we upgrade an existing
+        # database to a different version,
+        # which might store the table in a different format.
+        for ext in ["csv", "parquet", "pkl"]:
+            outdated_file = os.path.join(db_root, f"db.{table}.{ext}")
+            if os.path.exists(outdated_file):
+                os.remove(outdated_file)
 
         audeer.move_file(
             os.path.join(db_root_tmp, table_file),

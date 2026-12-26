@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import audbackend
 import audeer
 import audformat.testing
 import audiofile
@@ -886,6 +887,122 @@ def test_load_to(tmpdir, dbs, version, only_metadata):
             assert os.path.exists(path)
             for attachment_file in db.attachments[attachment].files:
                 assert os.path.exists(audeer.path(db.root, attachment_file))
+
+
+@pytest.mark.parametrize("only_metadata", [True, False])
+@pytest.mark.parametrize("pickle_tables", [True, False])
+@pytest.mark.parametrize(
+    "old_format, new_format",
+    [
+        ("csv", "parquet"),
+        ("parquet", "csv"),
+    ],
+)
+def test_load_to_update_storage_format(
+    tmpdir,
+    repository,
+    old_format,
+    new_format,
+    pickle_tables,
+    only_metadata,
+):
+    r"""Test updating a folder if the table storage format has changed.
+
+    When the tables of a new version
+    are stored in a different format,
+    the table files of the old version
+    must not be used for the new version.
+
+    """
+    name = "db-storage-format"
+    versions = {
+        "1.0.0": (old_format, ["a", "b"]),
+        "2.0.0": (new_format, ["c", "d"]),
+    }
+    for version, (storage_format, values) in versions.items():
+        build_dir = audeer.mkdir(tmpdir, f"build-{version}")
+        db = audformat.Database(name)
+        db["table"] = audformat.MiscTable(pd.Index([0, 1], dtype="Int64", name="idx"))
+        db["table"]["column"] = audformat.Column()
+        db["table"]["column"].set(values)
+        db.save(build_dir, storage_format=storage_format)
+        audb.publish(
+            build_dir,
+            version,
+            repository,
+            previous_version=None,
+            verbose=False,
+        )
+
+    db_root = audeer.path(tmpdir, "db")
+    for version, (storage_format, values) in versions.items():
+        db = audb.load_to(
+            db_root,
+            name,
+            version=version,
+            only_metadata=only_metadata,
+            pickle_tables=pickle_tables,
+            verbose=False,
+        )
+        assert db["table"]["column"].get().tolist() == values
+
+        # Loading again from disk returns the same content
+        db = audformat.Database.load(db_root)
+        assert db["table"]["column"].get().tolist() == values
+
+        expected_files = [f"db.table.{storage_format}"]
+        if pickle_tables:
+            expected_files.append("db.table.pkl")
+        table_files = audeer.list_file_names(
+            db_root,
+            filetype="",
+            basenames=True,
+        )
+        table_files = [file for file in table_files if file.startswith("db.table.")]
+        assert sorted(table_files) == sorted(expected_files)
+
+
+@pytest.mark.parametrize("new_format", ["csv", "parquet"])
+def test_load_to_update_failed_download(tmpdir, repository, monkeypatch, new_format):
+    r"""Test that old tables are kept if downloading new ones fails."""
+    name = "db-failed-download"
+    db = audformat.Database(name)
+    db["table"] = audformat.MiscTable(pd.Index([0, 1], dtype="Int64", name="idx"))
+    db["table"]["column"] = audformat.Column()
+    for version, storage_format, values in [
+        ("1.0.0", "csv" if new_format == "parquet" else "parquet", ["a", "b"]),
+        ("2.0.0", new_format, ["c", "d"]),
+    ]:
+        build_dir = audeer.mkdir(tmpdir, f"build-{version}")
+        db["table"]["column"].set(values)
+        db.save(build_dir, storage_format=storage_format)
+        audb.publish(
+            build_dir,
+            version,
+            repository,
+            previous_version=None,
+            verbose=False,
+        )
+
+    db_root = audeer.path(tmpdir, "db")
+    audb.load_to(db_root, name, version="1.0.0", verbose=False)
+
+    # Cache dependencies, to fail only when downloading the table
+    audb.dependencies(name, version="2.0.0")
+    method = "get_archive" if new_format == "csv" else "get_file"
+    get = getattr(audbackend.interface.Versioned, method)
+
+    def get_or_fail(self, src_path, *args, **kwargs):
+        if "/meta/" in src_path:
+            raise ConnectionError("Lost connection")
+        return get(self, src_path, *args, **kwargs)
+
+    monkeypatch.setattr(audbackend.interface.Versioned, method, get_or_fail)
+    with pytest.raises(ConnectionError, match="Lost connection"):
+        audb.load_to(db_root, name, version="2.0.0", verbose=False)
+
+    db = audformat.Database.load(db_root)
+    assert db["table"]["column"].get().tolist() == ["a", "b"]
 
 
 @pytest.mark.parametrize("only_metadata", [True, False])
