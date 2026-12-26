@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import audbackend
 import audeer
 import audformat.testing
 import audiofile
@@ -959,6 +960,49 @@ def test_load_to_update_storage_format(
         )
         table_files = [file for file in table_files if file.startswith("db.table.")]
         assert sorted(table_files) == sorted(expected_files)
+
+
+@pytest.mark.parametrize("new_format", ["csv", "parquet"])
+def test_load_to_update_failed_download(tmpdir, repository, monkeypatch, new_format):
+    r"""Test that old tables are kept if downloading new ones fails."""
+    name = "db-failed-download"
+    db = audformat.Database(name)
+    db["table"] = audformat.MiscTable(pd.Index([0, 1], dtype="Int64", name="idx"))
+    db["table"]["column"] = audformat.Column()
+    for version, storage_format, values in [
+        ("1.0.0", "csv" if new_format == "parquet" else "parquet", ["a", "b"]),
+        ("2.0.0", new_format, ["c", "d"]),
+    ]:
+        build_dir = audeer.mkdir(tmpdir, f"build-{version}")
+        db["table"]["column"].set(values)
+        db.save(build_dir, storage_format=storage_format)
+        audb.publish(
+            build_dir,
+            version,
+            repository,
+            previous_version=None,
+            verbose=False,
+        )
+
+    db_root = audeer.path(tmpdir, "db")
+    audb.load_to(db_root, name, version="1.0.0", verbose=False)
+
+    # Cache dependencies, to fail only when downloading the table
+    audb.dependencies(name, version="2.0.0")
+    method = "get_archive" if new_format == "csv" else "get_file"
+    get = getattr(audbackend.interface.Versioned, method)
+
+    def get_or_fail(self, src_path, *args, **kwargs):
+        if "/meta/" in src_path:
+            raise ConnectionError("Lost connection")
+        return get(self, src_path, *args, **kwargs)
+
+    monkeypatch.setattr(audbackend.interface.Versioned, method, get_or_fail)
+    with pytest.raises(ConnectionError, match="Lost connection"):
+        audb.load_to(db_root, name, version="2.0.0", verbose=False)
+
+    db = audformat.Database.load(db_root)
+    assert db["table"]["column"].get().tolist() == ["a", "b"]
 
 
 @pytest.mark.parametrize("only_metadata", [True, False])

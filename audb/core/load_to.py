@@ -239,17 +239,6 @@ def _get_tables(
         csv_file = f"db.{table}.csv"
         parquet_file = f"db.{table}.parquet"
 
-        # If other files of the table exist,
-        # we have to remove them to make sure that
-        # later on the new table file is loaded.
-        # This can happen if we upgrade an existing
-        # database to a different version,
-        # which might store the table in a different format.
-        for ext in ["csv", "parquet", "pkl"]:
-            outdated_file = os.path.join(db_root, f"db.{table}.{ext}")
-            if os.path.exists(outdated_file):
-                os.remove(outdated_file)
-
         # Table file in CSV format is stored in ZIP archive on backend,
         # table file in PARQUET format is stored as PARQUET file on backend.
         if csv_file in deps.tables:
@@ -271,6 +260,17 @@ def _get_tables(
                 os.path.join(db_root_tmp, table_file),
                 deps.version(table_file),
             )
+
+        # If other files of the table exist,
+        # we have to remove them to make sure that
+        # later on the new table file is loaded.
+        # This can happen if we upgrade an existing
+        # database to a different version,
+        # which might store the table in a different format.
+        for ext in ["csv", "parquet", "pkl"]:
+            outdated_file = os.path.join(db_root, f"db.{table}.{ext}")
+            if os.path.exists(outdated_file):
+                os.remove(outdated_file)
 
         audeer.move_file(
             os.path.join(db_root_tmp, table_file),
