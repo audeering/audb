@@ -1004,12 +1004,26 @@ def _publish(
         )
 
         # publish dependencies and header
-        upload_dependencies(backend_interface, deps, db_root, db.name, version)
+        #
+        # upload_dependencies() stores the new dependency table in db_root.
+        # Remember the original file, to restore it if publishing fails,
+        # as otherwise publish() cannot be restarted
+        local_deps = os.path.join(db_root, define.DEPENDENCY_FILE)
+        original_deps = None
+        if os.path.exists(local_deps):
+            with open(local_deps, "rb") as fp:
+                original_deps = fp.read()
+        local_header = os.path.join(db_root, define.HEADER_FILE)
+        remote_header = backend_interface.join("/", db.name, define.HEADER_FILE)
         try:
-            local_header = os.path.join(db_root, define.HEADER_FILE)
-            remote_header = backend_interface.join("/", db.name, define.HEADER_FILE)
+            upload_dependencies(backend_interface, deps, db_root, db.name, version)
             backend_interface.put_file(local_header, remote_header, version)
         except Exception:
+            if original_deps is not None:
+                with open(local_deps, "wb") as fp:
+                    fp.write(original_deps)
+            elif os.path.exists(local_deps):
+                os.remove(local_deps)
             # after the header is published
             # the new version becomes visible,
             # so if something goes wrong here
