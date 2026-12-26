@@ -889,6 +889,79 @@ def test_load_to(tmpdir, dbs, version, only_metadata):
 
 
 @pytest.mark.parametrize("only_metadata", [True, False])
+@pytest.mark.parametrize("pickle_tables", [True, False])
+@pytest.mark.parametrize(
+    "old_format, new_format",
+    [
+        ("csv", "parquet"),
+        ("parquet", "csv"),
+    ],
+)
+def test_load_to_update_storage_format(
+    tmpdir,
+    repository,
+    old_format,
+    new_format,
+    pickle_tables,
+    only_metadata,
+):
+    r"""Test updating a folder if the table storage format has changed.
+
+    When the tables of a new version
+    are stored in a different format,
+    the table files of the old version
+    must not be used for the new version.
+
+    """
+    name = "db-storage-format"
+    versions = {
+        "1.0.0": (old_format, ["a", "b"]),
+        "2.0.0": (new_format, ["c", "d"]),
+    }
+    for version, (storage_format, values) in versions.items():
+        build_dir = audeer.mkdir(tmpdir, f"build-{version}")
+        db = audformat.Database(name)
+        db["table"] = audformat.MiscTable(pd.Index([0, 1], dtype="Int64", name="idx"))
+        db["table"]["column"] = audformat.Column()
+        db["table"]["column"].set(values)
+        db.save(build_dir, storage_format=storage_format)
+        audb.publish(
+            build_dir,
+            version,
+            repository,
+            previous_version=None,
+            verbose=False,
+        )
+
+    db_root = audeer.path(tmpdir, "db")
+    for version, (storage_format, values) in versions.items():
+        db = audb.load_to(
+            db_root,
+            name,
+            version=version,
+            only_metadata=only_metadata,
+            pickle_tables=pickle_tables,
+            verbose=False,
+        )
+        assert db["table"]["column"].get().tolist() == values
+
+        # Loading again from disk returns the same content
+        db = audformat.Database.load(db_root)
+        assert db["table"]["column"].get().tolist() == values
+
+        expected_files = [f"db.table.{storage_format}"]
+        if pickle_tables:
+            expected_files.append("db.table.pkl")
+        table_files = audeer.list_file_names(
+            db_root,
+            filetype="",
+            basenames=True,
+        )
+        table_files = [file for file in table_files if file.startswith("db.table.")]
+        assert sorted(table_files) == sorted(expected_files)
+
+
+@pytest.mark.parametrize("only_metadata", [True, False])
 def test_load_to_update(tmpdir, dbs, only_metadata):
     # Use version 1.0.0 as this contains two attachments,
     # one file and one folder
